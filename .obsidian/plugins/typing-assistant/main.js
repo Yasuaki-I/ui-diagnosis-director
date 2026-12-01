@@ -115,7 +115,7 @@ __export(main_exports, {
   default: () => TypingAsstPlugin
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian7 = require("obsidian");
+var import_obsidian8 = require("obsidian");
 
 // src/constants.ts
 var CONTENT_MAP = {
@@ -447,17 +447,20 @@ var CMD_CONFIG_ARR = config2Arr(CMD_CONFIG);
 var CODE_LAN = "link-bookmark";
 
 // src/command-order.ts
-function normalizeCommandOrder(settings) {
+var MIN_VISIBLE_COMMANDS = 5;
+function normalizeCommandOrder(settings, custom = []) {
   var _a2;
   const initialMenu = HEADING_MENU.filter((cmd) => cmd === "insert-note-callout" || !cmd.includes("callout"));
-  const validCommands = (value) => Array.isArray(value) ? value.filter((cmd) => HEADING_MENU.includes(cmd)) : [];
+  const allCommands = [...HEADING_MENU, ...custom.map((command) => command.id)];
+  const known = new Set(allCommands);
+  const validCommands = (value) => Array.isArray(value) ? value.filter((cmd) => known.has(cmd)) : [];
   const enabled = validCommands((_a2 = settings.cmdsSorting) != null ? _a2 : initialMenu);
   const hidden = validCommands(settings.disabledCmdsSorting);
   const commandOrder = [.../* @__PURE__ */ new Set([
     ...validCommands(settings.commandOrder),
     ...enabled,
     ...hidden,
-    ...HEADING_MENU
+    ...allCommands
   ])];
   const enabledSet = new Set(enabled);
   return {
@@ -468,8 +471,28 @@ function normalizeCommandOrder(settings) {
   };
 }
 
+// src/custom-command.ts
+function isCustomCommandId(id) {
+  return /^custom:[a-z0-9-]+$/i.test(id);
+}
+function newCustomCommandId() {
+  var _a2, _b, _c;
+  return `custom:${(_c = (_b = (_a2 = globalThis.crypto) == null ? void 0 : _a2.randomUUID) == null ? void 0 : _b.call(_a2)) != null ? _c : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2)}`;
+}
+function normalizeCustomCommands(value) {
+  if (!Array.isArray(value))
+    return [];
+  const commands = /* @__PURE__ */ new Map();
+  for (const entry of value) {
+    if (typeof (entry == null ? void 0 : entry.id) !== "string" || !isCustomCommandId(entry.id) || commands.has(entry.id) || typeof entry.name !== "string" || !entry.name.trim() || typeof entry.text !== "string" || !entry.text.length)
+      continue;
+    commands.set(entry.id, { id: entry.id, name: entry.name.trim(), text: entry.text });
+  }
+  return [...commands.values()];
+}
+
 // src/components/plugin-setting.ts
-var import_obsidian3 = require("obsidian");
+var import_obsidian4 = require("obsidian");
 
 // node_modules/sortablejs/modular/sortable.esm.js
 function _defineProperty(e, r, t3) {
@@ -2750,6 +2773,30 @@ var sharedCommandMessages = {
 
 // src/i18n/en.ts
 var en = {
+  paragraphIndentName: "Paragraph indent",
+  insertSpecialCharacters: "Insert special characters",
+  indentCharacters: "Indent characters (two spaces wide)",
+  fullWidthSpace: "Full-width space",
+  tabCharacter: "Tab character",
+  nonBreakingSpace: "Non-breaking space",
+  customCommandCharactersPresent: "Special characters in text: {characters}",
+  customCommandIntro: "Enter a name and the text you want to reuse, then save. In a note, type / and search for the name to insert the text at the cursor with its spaces and line breaks.",
+  insertAtCursor: "Insert {command} at cursor",
+  insertAtCursorAction: "Insert at cursor",
+  addCustomCommand: "Add custom command",
+  editCustomCommandTitle: "Edit custom command",
+  editCustomCommand: "Edit {command}",
+  customCommandName: "Name",
+  customCommandText: "Text to insert",
+  deleteCustomCommand: "Delete",
+  deleteNamedCustomCommand: "Delete {command}",
+  confirmCustomCommandDelete: "Delete the custom command \u201C{command}\u201D?",
+  cancel: "Cancel",
+  customCommandNameRequired: "Enter a command name.",
+  customCommandTextRequired: "Enter the text to insert.",
+  customCommandDuplicate: "A custom command already has this name.",
+  customCommandDeleteBlocked: "Show another command first to keep at least five visible.",
+  customCommandSaveFailed: "Saving failed. Try again.",
   insert: "Insert {command}",
   insertBelow: "Insert {command} below",
   convertTo: "Convert to {command}",
@@ -2794,8 +2841,9 @@ var en = {
   linkUrl: "Link address",
   save: "Save",
   tableColumn: "Column {number}",
-  feedback: "Questions or suggestions? ",
-  contact: "Get in touch",
+  projectCommunity: "Get involved",
+  shareFeedback: "Share feedback",
+  starOnGitHub: "Star on GitHub",
   blankLineOnly: "Non-empty Line Disabled",
   blankLineOnlyDescription: "Open the slash menu only when you type / at the start of a blank line.",
   typingPlaceholder: "Typing Placeholder",
@@ -2820,6 +2868,30 @@ var en = {
 // src/i18n/de.ts
 var de = {
   messages: {
+    paragraphIndentName: "Absatzeinzug",
+    insertSpecialCharacters: "Sonderzeichen einf\xFCgen",
+    indentCharacters: "Einr\xFCckungszeichen (zwei Zeichen breit)",
+    fullWidthSpace: "Leerzeichen in voller Breite",
+    tabCharacter: "Tabulatorzeichen",
+    nonBreakingSpace: "Gesch\xFCtztes Leerzeichen",
+    customCommandCharactersPresent: "Sonderzeichen im Text: {characters}",
+    customCommandIntro: "Gib einen Namen und den Text ein, den du wiederverwenden m\xF6chtest, und speichere den Befehl. Tippe in einer Notiz / und suche nach dem Namen, um den Text mit allen Leerzeichen und Zeilenumbr\xFCchen an der Cursorposition einzuf\xFCgen.",
+    insertAtCursor: "{command} an der Cursorposition einf\xFCgen",
+    insertAtCursorAction: "An der Cursorposition einf\xFCgen",
+    addCustomCommand: "Benutzerdefinierten Befehl hinzuf\xFCgen",
+    editCustomCommandTitle: "Benutzerdefinierten Befehl bearbeiten",
+    editCustomCommand: "{command} bearbeiten",
+    customCommandName: "Name",
+    customCommandText: "Einzuf\xFCgender Text",
+    deleteCustomCommand: "L\xF6schen",
+    deleteNamedCustomCommand: "{command} l\xF6schen",
+    confirmCustomCommandDelete: "Den benutzerdefinierten Befehl \u201E{command}\u201C l\xF6schen?",
+    cancel: "Abbrechen",
+    customCommandNameRequired: "Gib einen Befehlsnamen ein.",
+    customCommandTextRequired: "Gib den einzuf\xFCgenden Text ein.",
+    customCommandDuplicate: "Ein benutzerdefinierter Befehl hat bereits diesen Namen.",
+    customCommandDeleteBlocked: "Blende erst einen anderen Befehl ein, damit mindestens f\xFCnf sichtbar bleiben.",
+    customCommandSaveFailed: "Speichern fehlgeschlagen. Versuche es erneut.",
     insert: "{command} einf\xFCgen",
     insertBelow: "{command} darunter einf\xFCgen",
     convertTo: "In {command} umwandeln",
@@ -2864,8 +2936,9 @@ var de = {
     linkUrl: "Linkadresse",
     save: "Speichern",
     tableColumn: "Spalte {number}",
-    feedback: "Fragen oder Vorschl\xE4ge? ",
-    contact: "Kontakt aufnehmen",
+    projectCommunity: "Mitmachen",
+    shareFeedback: "Feedback geben",
+    starOnGitHub: "Auf GitHub einen Stern geben",
     blankLineOnly: "Nur in leeren Zeilen \xF6ffnen",
     blankLineOnlyDescription: "\xD6ffnet das Men\xFC nur, wenn du / am Anfang einer leeren Zeile eingibst.",
     typingPlaceholder: "Eingabehinweis",
@@ -2918,6 +2991,30 @@ var de = {
 // src/i18n/es.ts
 var es = {
   messages: {
+    paragraphIndentName: "Sangr\xEDa de p\xE1rrafo",
+    insertSpecialCharacters: "Insertar caracteres especiales",
+    indentCharacters: "Caracteres de sangr\xEDa (dos espacios de ancho)",
+    fullWidthSpace: "Espacio de ancho completo",
+    tabCharacter: "Car\xE1cter de tabulaci\xF3n",
+    nonBreakingSpace: "Espacio de no separaci\xF3n",
+    customCommandCharactersPresent: "Caracteres especiales en el texto: {characters}",
+    customCommandIntro: "Escribe un nombre y el texto que quieras reutilizar y guarda el comando. En una nota, escribe / y busca el nombre para insertar el texto en el cursor, con sus espacios y saltos de l\xEDnea.",
+    insertAtCursor: "Insertar {command} en el cursor",
+    insertAtCursorAction: "Insertar en el cursor",
+    addCustomCommand: "A\xF1adir comando personalizado",
+    editCustomCommandTitle: "Editar comando personalizado",
+    editCustomCommand: "Editar {command}",
+    customCommandName: "Nombre",
+    customCommandText: "Texto que se insertar\xE1",
+    deleteCustomCommand: "Eliminar",
+    deleteNamedCustomCommand: "Eliminar {command}",
+    confirmCustomCommandDelete: "\xBFEliminar el comando personalizado \xAB{command}\xBB?",
+    cancel: "Cancelar",
+    customCommandNameRequired: "Introduce un nombre para el comando.",
+    customCommandTextRequired: "Introduce el texto que se insertar\xE1.",
+    customCommandDuplicate: "Ya existe un comando personalizado con ese nombre.",
+    customCommandDeleteBlocked: "Muestra primero otro comando para mantener al menos cinco visibles.",
+    customCommandSaveFailed: "No se pudo guardar. Vuelve a intentarlo.",
     insert: "Insertar {command}",
     insertBelow: "Insertar {command} debajo",
     convertTo: "Convertir a {command}",
@@ -2962,8 +3059,9 @@ var es = {
     linkUrl: "Direcci\xF3n del enlace",
     save: "Guardar",
     tableColumn: "Columna {number}",
-    feedback: "\xBFTienes preguntas o sugerencias? ",
-    contact: "Contactar",
+    projectCommunity: "Participa",
+    shareFeedback: "Comparte tus comentarios",
+    starOnGitHub: "Dar una estrella en GitHub",
     blankLineOnly: "Solo en l\xEDneas vac\xEDas",
     blankLineOnlyDescription: "Abre el men\xFA solo al escribir / al principio de una l\xEDnea vac\xEDa.",
     typingPlaceholder: "Sugerencia de escritura",
@@ -3015,6 +3113,30 @@ var es = {
 // src/i18n/fr.ts
 var fr = {
   messages: {
+    paragraphIndentName: "Retrait de paragraphe",
+    insertSpecialCharacters: "Ins\xE9rer des caract\xE8res sp\xE9ciaux",
+    indentCharacters: "Caract\xE8res de retrait (deux espaces de large)",
+    fullWidthSpace: "Espace pleine chasse",
+    tabCharacter: "Caract\xE8re de tabulation",
+    nonBreakingSpace: "Espace ins\xE9cable",
+    customCommandCharactersPresent: "Caract\xE8res sp\xE9ciaux dans le texte\xA0: {characters}",
+    customCommandIntro: "Saisissez un nom et le texte que vous souhaitez r\xE9utiliser, puis enregistrez. Dans une note, tapez / et recherchez ce nom pour ins\xE9rer le texte au curseur, avec ses espaces et ses sauts de ligne.",
+    insertAtCursor: "Ins\xE9rer {command} au curseur",
+    insertAtCursorAction: "Ins\xE9rer au curseur",
+    addCustomCommand: "Ajouter une commande personnalis\xE9e",
+    editCustomCommandTitle: "Modifier la commande personnalis\xE9e",
+    editCustomCommand: "Modifier {command}",
+    customCommandName: "Nom",
+    customCommandText: "Texte \xE0 ins\xE9rer",
+    deleteCustomCommand: "Supprimer",
+    deleteNamedCustomCommand: "Supprimer {command}",
+    confirmCustomCommandDelete: "Supprimer la commande personnalis\xE9e \xAB {command} \xBB ?",
+    cancel: "Annuler",
+    customCommandNameRequired: "Saisissez un nom pour la commande.",
+    customCommandTextRequired: "Saisissez le texte \xE0 ins\xE9rer.",
+    customCommandDuplicate: "Une commande personnalis\xE9e porte d\xE9j\xE0 ce nom.",
+    customCommandDeleteBlocked: "Affichez d\u2019abord une autre commande pour en garder au moins cinq visibles.",
+    customCommandSaveFailed: "\xC9chec de l\u2019enregistrement. R\xE9essayez.",
     insert: "Ins\xE9rer {command}",
     insertBelow: "Ins\xE9rer {command} en dessous",
     convertTo: "Convertir en {command}",
@@ -3059,8 +3181,9 @@ var fr = {
     linkUrl: "Adresse du lien",
     save: "Enregistrer",
     tableColumn: "Colonne {number}",
-    feedback: "Une question ou une suggestion ? ",
-    contact: "Nous contacter",
+    projectCommunity: "Participer",
+    shareFeedback: "Partager un retour",
+    starOnGitHub: "Donner une \xE9toile sur GitHub",
     blankLineOnly: "Uniquement sur une ligne vide",
     blankLineOnlyDescription: "Ouvre le menu uniquement quand vous saisissez / au d\xE9but d\u2019une ligne vide.",
     typingPlaceholder: "Indication de saisie",
@@ -3112,6 +3235,30 @@ var fr = {
 // src/i18n/it.ts
 var it = {
   messages: {
+    paragraphIndentName: "Rientro di paragrafo",
+    insertSpecialCharacters: "Inserisci caratteri speciali",
+    indentCharacters: "Caratteri di rientro (due spazi di larghezza)",
+    fullWidthSpace: "Spazio a larghezza intera",
+    tabCharacter: "Carattere di tabulazione",
+    nonBreakingSpace: "Spazio unificatore",
+    customCommandCharactersPresent: "Caratteri speciali nel testo: {characters}",
+    customCommandIntro: "Inserisci un nome e il testo da riutilizzare, poi salva. In una nota, digita / e cerca il nome per inserire il testo al cursore, conservando spazi e interruzioni di riga.",
+    insertAtCursor: "Inserisci {command} al cursore",
+    insertAtCursorAction: "Inserisci al cursore",
+    addCustomCommand: "Aggiungi comando personalizzato",
+    editCustomCommandTitle: "Modifica comando personalizzato",
+    editCustomCommand: "Modifica {command}",
+    customCommandName: "Nome",
+    customCommandText: "Testo da inserire",
+    deleteCustomCommand: "Elimina",
+    deleteNamedCustomCommand: "Elimina {command}",
+    confirmCustomCommandDelete: "Eliminare il comando personalizzato \xAB{command}\xBB?",
+    cancel: "Annulla",
+    customCommandNameRequired: "Inserisci un nome per il comando.",
+    customCommandTextRequired: "Inserisci il testo da aggiungere.",
+    customCommandDuplicate: "Esiste gi\xE0 un comando personalizzato con questo nome.",
+    customCommandDeleteBlocked: "Mostra prima un altro comando per mantenerne almeno cinque visibili.",
+    customCommandSaveFailed: "Salvataggio non riuscito. Riprova.",
     insert: "Inserisci {command}",
     insertBelow: "Inserisci {command} sotto",
     convertTo: "Converti in {command}",
@@ -3156,8 +3303,9 @@ var it = {
     linkUrl: "Indirizzo del link",
     save: "Salva",
     tableColumn: "Colonna {number}",
-    feedback: "Domande o suggerimenti? ",
-    contact: "Contattaci",
+    projectCommunity: "Partecipa",
+    shareFeedback: "Condividi un feedback",
+    starOnGitHub: "Dai una stella su GitHub",
     blankLineOnly: "Apri solo sulle righe vuote",
     blankLineOnlyDescription: "Apre il menu solo quando digiti / all\u2019inizio di una riga vuota.",
     typingPlaceholder: "Suggerimento di digitazione",
@@ -3209,6 +3357,30 @@ var it = {
 // src/i18n/ja.ts
 var ja = {
   messages: {
+    paragraphIndentName: "\u6BB5\u843D\u306E\u5B57\u4E0B\u3052",
+    insertSpecialCharacters: "\u7279\u6B8A\u6587\u5B57\u3092\u633F\u5165",
+    indentCharacters: "\u5B57\u4E0B\u3052\u6587\u5B57\uFF08\u5168\u89D22\u6587\u5B57\u5206\uFF09",
+    fullWidthSpace: "\u5168\u89D2\u30B9\u30DA\u30FC\u30B9",
+    tabCharacter: "\u30BF\u30D6\u6587\u5B57",
+    nonBreakingSpace: "\u6539\u884C\u3057\u306A\u3044\u30B9\u30DA\u30FC\u30B9",
+    customCommandCharactersPresent: "\u30C6\u30AD\u30B9\u30C8\u5185\u306E\u7279\u6B8A\u6587\u5B57\uFF1A{characters}",
+    customCommandIntro: "\u540D\u524D\u3068\u518D\u5229\u7528\u3059\u308B\u30C6\u30AD\u30B9\u30C8\u3092\u5165\u529B\u3057\u3066\u4FDD\u5B58\u3057\u307E\u3059\u3002\u30CE\u30FC\u30C8\u3067 / \u3092\u5165\u529B\u3057\u3001\u540D\u524D\u3067\u691C\u7D22\u3059\u308B\u3068\u3001\u7A7A\u767D\u3084\u6539\u884C\u3092\u4FDD\u3063\u305F\u307E\u307E\u30AB\u30FC\u30BD\u30EB\u4F4D\u7F6E\u306B\u633F\u5165\u3067\u304D\u307E\u3059\u3002",
+    insertAtCursor: "\u30AB\u30FC\u30BD\u30EB\u4F4D\u7F6E\u306B{command}\u3092\u633F\u5165",
+    insertAtCursorAction: "\u30AB\u30FC\u30BD\u30EB\u4F4D\u7F6E\u306B\u633F\u5165",
+    addCustomCommand: "\u30AB\u30B9\u30BF\u30E0\u30B3\u30DE\u30F3\u30C9\u3092\u8FFD\u52A0",
+    editCustomCommandTitle: "\u30AB\u30B9\u30BF\u30E0\u30B3\u30DE\u30F3\u30C9\u3092\u7DE8\u96C6",
+    editCustomCommand: "{command}\u3092\u7DE8\u96C6",
+    customCommandName: "\u540D\u524D",
+    customCommandText: "\u633F\u5165\u3059\u308B\u30C6\u30AD\u30B9\u30C8",
+    deleteCustomCommand: "\u524A\u9664",
+    deleteNamedCustomCommand: "{command}\u3092\u524A\u9664",
+    confirmCustomCommandDelete: "\u30AB\u30B9\u30BF\u30E0\u30B3\u30DE\u30F3\u30C9\u300C{command}\u300D\u3092\u524A\u9664\u3057\u307E\u3059\u304B\uFF1F",
+    cancel: "\u30AD\u30E3\u30F3\u30BB\u30EB",
+    customCommandNameRequired: "\u30B3\u30DE\u30F3\u30C9\u540D\u3092\u5165\u529B\u3057\u3066\u304F\u3060\u3055\u3044\u3002",
+    customCommandTextRequired: "\u633F\u5165\u3059\u308B\u30C6\u30AD\u30B9\u30C8\u3092\u5165\u529B\u3057\u3066\u304F\u3060\u3055\u3044\u3002",
+    customCommandDuplicate: "\u540C\u3058\u540D\u524D\u306E\u30AB\u30B9\u30BF\u30E0\u30B3\u30DE\u30F3\u30C9\u304C\u3059\u3067\u306B\u3042\u308A\u307E\u3059\u3002",
+    customCommandDeleteBlocked: "\u8868\u793A\u3059\u308B\u30B3\u30DE\u30F3\u30C9\u304C5\u500B\u4EE5\u4E0A\u306B\u306A\u308B\u3088\u3046\u3001\u5148\u306B\u5225\u306E\u30B3\u30DE\u30F3\u30C9\u3092\u8868\u793A\u3057\u3066\u304F\u3060\u3055\u3044\u3002",
+    customCommandSaveFailed: "\u4FDD\u5B58\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u3082\u3046\u4E00\u5EA6\u304A\u8A66\u3057\u304F\u3060\u3055\u3044\u3002",
     insert: "{command}\u3092\u633F\u5165",
     insertBelow: "\u4E0B\u306B{command}\u3092\u633F\u5165",
     convertTo: "{command}\u306B\u5909\u63DB",
@@ -3253,8 +3425,9 @@ var ja = {
     linkUrl: "\u30EA\u30F3\u30AF\u5148",
     save: "\u4FDD\u5B58",
     tableColumn: "\u5217 {number}",
-    feedback: "\u8CEA\u554F\u3084\u3054\u63D0\u6848\u304C\u3042\u308A\u307E\u3059\u304B\uFF1F",
-    contact: "\u304A\u554F\u3044\u5408\u308F\u305B",
+    projectCommunity: "\u4E00\u7DD2\u306B\u6539\u5584\u3059\u308B",
+    shareFeedback: "\u3054\u610F\u898B\u30FB\u3054\u63D0\u6848",
+    starOnGitHub: "GitHub \u3067\u30B9\u30BF\u30FC\u3092\u4ED8\u3051\u308B",
     blankLineOnly: "\u7A7A\u884C\u3067\u306E\u307F\u958B\u304F",
     blankLineOnlyDescription: "\u7A7A\u884C\u306E\u5148\u982D\u3067 / \u3092\u5165\u529B\u3057\u305F\u3068\u304D\u3060\u3051\u30E1\u30CB\u30E5\u30FC\u3092\u958B\u304D\u307E\u3059\u3002",
     typingPlaceholder: "\u5165\u529B\u30D2\u30F3\u30C8",
@@ -3306,6 +3479,30 @@ var ja = {
 // src/i18n/ko.ts
 var ko = {
   messages: {
+    paragraphIndentName: "\uBB38\uB2E8 \uB4E4\uC5EC\uC4F0\uAE30",
+    insertSpecialCharacters: "\uD2B9\uC218 \uBB38\uC790 \uC0BD\uC785",
+    indentCharacters: "\uB4E4\uC5EC\uC4F0\uAE30 \uBB38\uC790 (\uC804\uAC01 \uB450 \uCE78)",
+    fullWidthSpace: "\uC804\uAC01 \uACF5\uBC31",
+    tabCharacter: "\uD0ED \uBB38\uC790",
+    nonBreakingSpace: "\uC904 \uBC14\uAFC8 \uC5C6\uB294 \uACF5\uBC31",
+    customCommandCharactersPresent: "\uD14D\uC2A4\uD2B8\uC5D0 \uD3EC\uD568\uB41C \uD2B9\uC218 \uBB38\uC790: {characters}",
+    customCommandIntro: "\uC774\uB984\uACFC \uB2E4\uC2DC \uC0AC\uC6A9\uD560 \uD14D\uC2A4\uD2B8\uB97C \uC785\uB825\uD558\uACE0 \uC800\uC7A5\uD558\uC138\uC694. \uB178\uD2B8\uC5D0\uC11C /\uB97C \uC785\uB825\uD558\uACE0 \uC774\uB984\uC744 \uAC80\uC0C9\uD558\uBA74 \uACF5\uBC31\uACFC \uC904\uBC14\uAFC8\uC744 \uC720\uC9C0\uD55C \uCC44 \uCEE4\uC11C \uC704\uCE58\uC5D0 \uD14D\uC2A4\uD2B8\uB97C \uC0BD\uC785\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.",
+    insertAtCursor: "\uCEE4\uC11C \uC704\uCE58\uC5D0 {command} \uC0BD\uC785",
+    insertAtCursorAction: "\uCEE4\uC11C \uC704\uCE58\uC5D0 \uC0BD\uC785",
+    addCustomCommand: "\uC0AC\uC6A9\uC790 \uC9C0\uC815 \uBA85\uB839 \uCD94\uAC00",
+    editCustomCommandTitle: "\uC0AC\uC6A9\uC790 \uC9C0\uC815 \uBA85\uB839 \uD3B8\uC9D1",
+    editCustomCommand: "{command} \uD3B8\uC9D1",
+    customCommandName: "\uC774\uB984",
+    customCommandText: "\uC0BD\uC785\uD560 \uD14D\uC2A4\uD2B8",
+    deleteCustomCommand: "\uC0AD\uC81C",
+    deleteNamedCustomCommand: "{command} \uC0AD\uC81C",
+    confirmCustomCommandDelete: "\uC0AC\uC6A9\uC790 \uC9C0\uC815 \uBA85\uB839 \u2018{command}\u2019\uC744 \uC0AD\uC81C\uD560\uAE4C\uC694?",
+    cancel: "\uCDE8\uC18C",
+    customCommandNameRequired: "\uBA85\uB839 \uC774\uB984\uC744 \uC785\uB825\uD558\uC138\uC694.",
+    customCommandTextRequired: "\uC0BD\uC785\uD560 \uD14D\uC2A4\uD2B8\uB97C \uC785\uB825\uD558\uC138\uC694.",
+    customCommandDuplicate: "\uAC19\uC740 \uC774\uB984\uC758 \uC0AC\uC6A9\uC790 \uC9C0\uC815 \uBA85\uB839\uC774 \uC774\uBBF8 \uC788\uC2B5\uB2C8\uB2E4.",
+    customCommandDeleteBlocked: "\uBA85\uB839\uC774 \uCD5C\uC18C 5\uAC1C \uD45C\uC2DC\uB418\uB3C4\uB85D \uBA3C\uC800 \uB2E4\uB978 \uBA85\uB839\uC744 \uD45C\uC2DC\uD558\uC138\uC694.",
+    customCommandSaveFailed: "\uC800\uC7A5\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uB2E4\uC2DC \uC2DC\uB3C4\uD558\uC138\uC694.",
     insert: "{command} \uC0BD\uC785",
     insertBelow: "\uC544\uB798\uC5D0 {command} \uC0BD\uC785",
     convertTo: "{command}(\uC73C)\uB85C \uBCC0\uD658",
@@ -3350,8 +3547,9 @@ var ko = {
     linkUrl: "\uB9C1\uD06C \uC8FC\uC18C",
     save: "\uC800\uC7A5",
     tableColumn: "\uC5F4 {number}",
-    feedback: "\uC9C8\uBB38\uC774\uB098 \uC81C\uC548\uC774 \uC788\uB098\uC694? ",
-    contact: "\uBB38\uC758\uD558\uAE30",
+    projectCommunity: "\uD568\uAED8 \uAC1C\uC120\uD558\uAE30",
+    shareFeedback: "\uC758\uACAC \uBCF4\uB0B4\uAE30",
+    starOnGitHub: "GitHub\uC5D0\uC11C \uC2A4\uD0C0 \uB204\uB974\uAE30",
     blankLineOnly: "\uBE48 \uC904\uC5D0\uC11C\uB9CC \uC5F4\uAE30",
     blankLineOnlyDescription: "\uBE48 \uC904\uC758 \uC2DC\uC791\uC5D0\uC11C /\uB97C \uC785\uB825\uD560 \uB54C\uB9CC \uBA54\uB274\uB97C \uC5FD\uB2C8\uB2E4.",
     typingPlaceholder: "\uC785\uB825 \uC548\uB0B4",
@@ -3403,6 +3601,30 @@ var ko = {
 // src/i18n/pt-BR.ts
 var ptBR = {
   messages: {
+    paragraphIndentName: "Recuo de par\xE1grafo",
+    insertSpecialCharacters: "Inserir caracteres especiais",
+    indentCharacters: "Caracteres de recuo (dois espa\xE7os de largura)",
+    fullWidthSpace: "Espa\xE7o de largura inteira",
+    tabCharacter: "Caractere de tabula\xE7\xE3o",
+    nonBreakingSpace: "Espa\xE7o insepar\xE1vel",
+    customCommandCharactersPresent: "Caracteres especiais no texto: {characters}",
+    customCommandIntro: "Digite um nome e o texto que deseja reutilizar e salve. Em uma nota, digite / e busque pelo nome para inserir o texto na posi\xE7\xE3o do cursor, preservando espa\xE7os e quebras de linha.",
+    insertAtCursor: "Inserir {command} na posi\xE7\xE3o do cursor",
+    insertAtCursorAction: "Inserir na posi\xE7\xE3o do cursor",
+    addCustomCommand: "Adicionar comando personalizado",
+    editCustomCommandTitle: "Editar comando personalizado",
+    editCustomCommand: "Editar {command}",
+    customCommandName: "Nome",
+    customCommandText: "Texto a inserir",
+    deleteCustomCommand: "Excluir",
+    deleteNamedCustomCommand: "Excluir {command}",
+    confirmCustomCommandDelete: "Excluir o comando personalizado \u201C{command}\u201D?",
+    cancel: "Cancelar",
+    customCommandNameRequired: "Digite um nome para o comando.",
+    customCommandTextRequired: "Digite o texto a inserir.",
+    customCommandDuplicate: "J\xE1 existe um comando personalizado com esse nome.",
+    customCommandDeleteBlocked: "Mostre outro comando primeiro para manter pelo menos cinco vis\xEDveis.",
+    customCommandSaveFailed: "Falha ao salvar. Tente novamente.",
     insert: "Inserir {command}",
     insertBelow: "Inserir {command} abaixo",
     convertTo: "Converter em {command}",
@@ -3447,8 +3669,9 @@ var ptBR = {
     linkUrl: "Endere\xE7o do link",
     save: "Salvar",
     tableColumn: "Coluna {number}",
-    feedback: "D\xFAvidas ou sugest\xF5es? ",
-    contact: "Entre em contato",
+    projectCommunity: "Participe",
+    shareFeedback: "Envie seu feedback",
+    starOnGitHub: "D\xEA uma estrela no GitHub",
     blankLineOnly: "Abrir apenas em linhas vazias",
     blankLineOnlyDescription: "Abre o menu apenas ao digitar / no in\xEDcio de uma linha vazia.",
     typingPlaceholder: "Dica de digita\xE7\xE3o",
@@ -3501,6 +3724,30 @@ var ptBR = {
 // src/i18n/ru.ts
 var ru = {
   messages: {
+    paragraphIndentName: "\u0410\u0431\u0437\u0430\u0446\u043D\u044B\u0439 \u043E\u0442\u0441\u0442\u0443\u043F",
+    insertSpecialCharacters: "\u0412\u0441\u0442\u0430\u0432\u0438\u0442\u044C \u0441\u043F\u0435\u0446\u0438\u0430\u043B\u044C\u043D\u044B\u0435 \u0441\u0438\u043C\u0432\u043E\u043B\u044B",
+    indentCharacters: "\u0421\u0438\u043C\u0432\u043E\u043B\u044B \u043E\u0442\u0441\u0442\u0443\u043F\u0430 (\u0434\u0432\u0430 \u043F\u0440\u043E\u0431\u0435\u043B\u0430 \u0432 \u0448\u0438\u0440\u0438\u043D\u0443)",
+    fullWidthSpace: "\u041F\u043E\u043B\u043D\u043E\u0448\u0438\u0440\u0438\u043D\u043D\u044B\u0439 \u043F\u0440\u043E\u0431\u0435\u043B",
+    tabCharacter: "\u0421\u0438\u043C\u0432\u043E\u043B \u0442\u0430\u0431\u0443\u043B\u044F\u0446\u0438\u0438",
+    nonBreakingSpace: "\u041D\u0435\u0440\u0430\u0437\u0440\u044B\u0432\u043D\u044B\u0439 \u043F\u0440\u043E\u0431\u0435\u043B",
+    customCommandCharactersPresent: "\u0421\u043F\u0435\u0446\u0438\u0430\u043B\u044C\u043D\u044B\u0435 \u0441\u0438\u043C\u0432\u043E\u043B\u044B \u0432 \u0442\u0435\u043A\u0441\u0442\u0435: {characters}",
+    customCommandIntro: "\u0412\u0432\u0435\u0434\u0438\u0442\u0435 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u0438 \u0442\u0435\u043A\u0441\u0442 \u0434\u043B\u044F \u043F\u043E\u0432\u0442\u043E\u0440\u043D\u043E\u0433\u043E \u0438\u0441\u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u043D\u0438\u044F, \u0437\u0430\u0442\u0435\u043C \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u0435 \u043A\u043E\u043C\u0430\u043D\u0434\u0443. \u0412 \u0437\u0430\u043C\u0435\u0442\u043A\u0435 \u0432\u0432\u0435\u0434\u0438\u0442\u0435 / \u0438 \u043D\u0430\u0439\u0434\u0438\u0442\u0435 \u043A\u043E\u043C\u0430\u043D\u0434\u0443 \u043F\u043E \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u044E, \u0447\u0442\u043E\u0431\u044B \u0432\u0441\u0442\u0430\u0432\u0438\u0442\u044C \u0442\u0435\u043A\u0441\u0442 \u0432 \u043F\u043E\u0437\u0438\u0446\u0438\u0438 \u043A\u0443\u0440\u0441\u043E\u0440\u0430 \u0441 \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u0438\u0435\u043C \u043F\u0440\u043E\u0431\u0435\u043B\u043E\u0432 \u0438 \u043F\u0435\u0440\u0435\u043D\u043E\u0441\u043E\u0432 \u0441\u0442\u0440\u043E\u043A.",
+    insertAtCursor: "\u0412\u0441\u0442\u0430\u0432\u0438\u0442\u044C \xAB{command}\xBB \u0432 \u043F\u043E\u0437\u0438\u0446\u0438\u044E \u043A\u0443\u0440\u0441\u043E\u0440\u0430",
+    insertAtCursorAction: "\u0412\u0441\u0442\u0430\u0432\u0438\u0442\u044C \u0432 \u043F\u043E\u0437\u0438\u0446\u0438\u044E \u043A\u0443\u0440\u0441\u043E\u0440\u0430",
+    addCustomCommand: "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u044C\u0441\u043A\u0443\u044E \u043A\u043E\u043C\u0430\u043D\u0434\u0443",
+    editCustomCommandTitle: "\u0418\u0437\u043C\u0435\u043D\u0438\u0442\u044C \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u044C\u0441\u043A\u0443\u044E \u043A\u043E\u043C\u0430\u043D\u0434\u0443",
+    editCustomCommand: "\u0418\u0437\u043C\u0435\u043D\u0438\u0442\u044C \xAB{command}\xBB",
+    customCommandName: "\u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435",
+    customCommandText: "\u0422\u0435\u043A\u0441\u0442 \u0434\u043B\u044F \u0432\u0441\u0442\u0430\u0432\u043A\u0438",
+    deleteCustomCommand: "\u0423\u0434\u0430\u043B\u0438\u0442\u044C",
+    deleteNamedCustomCommand: "\u0423\u0434\u0430\u043B\u0438\u0442\u044C \xAB{command}\xBB",
+    confirmCustomCommandDelete: "\u0423\u0434\u0430\u043B\u0438\u0442\u044C \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u044C\u0441\u043A\u0443\u044E \u043A\u043E\u043C\u0430\u043D\u0434\u0443 \xAB{command}\xBB?",
+    cancel: "\u041E\u0442\u043C\u0435\u043D\u0430",
+    customCommandNameRequired: "\u0412\u0432\u0435\u0434\u0438\u0442\u0435 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u043A\u043E\u043C\u0430\u043D\u0434\u044B.",
+    customCommandTextRequired: "\u0412\u0432\u0435\u0434\u0438\u0442\u0435 \u0442\u0435\u043A\u0441\u0442 \u0434\u043B\u044F \u0432\u0441\u0442\u0430\u0432\u043A\u0438.",
+    customCommandDuplicate: "\u041F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u044C\u0441\u043A\u0430\u044F \u043A\u043E\u043C\u0430\u043D\u0434\u0430 \u0441 \u0442\u0430\u043A\u0438\u043C \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u0435\u043C \u0443\u0436\u0435 \u0435\u0441\u0442\u044C.",
+    customCommandDeleteBlocked: "\u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u043F\u043E\u043A\u0430\u0436\u0438\u0442\u0435 \u0434\u0440\u0443\u0433\u0443\u044E \u043A\u043E\u043C\u0430\u043D\u0434\u0443, \u0447\u0442\u043E\u0431\u044B \u0432\u0438\u0434\u0438\u043C\u044B\u043C\u0438 \u043E\u0441\u0442\u0430\u0432\u0430\u043B\u0438\u0441\u044C \u0445\u043E\u0442\u044F \u0431\u044B \u043F\u044F\u0442\u044C.",
+    customCommandSaveFailed: "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C. \u041F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0441\u043D\u043E\u0432\u0430.",
     insert: "\u0412\u0441\u0442\u0430\u0432\u0438\u0442\u044C \xAB{command}\xBB",
     insertBelow: "\u0412\u0441\u0442\u0430\u0432\u0438\u0442\u044C \xAB{command}\xBB \u043D\u0438\u0436\u0435",
     convertTo: "\u041F\u0440\u0435\u043E\u0431\u0440\u0430\u0437\u043E\u0432\u0430\u0442\u044C \u0432 \xAB{command}\xBB",
@@ -3545,8 +3792,9 @@ var ru = {
     linkUrl: "\u0410\u0434\u0440\u0435\u0441 \u0441\u0441\u044B\u043B\u043A\u0438",
     save: "\u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C",
     tableColumn: "\u0421\u0442\u043E\u043B\u0431\u0435\u0446 {number}",
-    feedback: "\u0415\u0441\u0442\u044C \u0432\u043E\u043F\u0440\u043E\u0441\u044B \u0438\u043B\u0438 \u043F\u0440\u0435\u0434\u043B\u043E\u0436\u0435\u043D\u0438\u044F? ",
-    contact: "\u0421\u0432\u044F\u0437\u0430\u0442\u044C\u0441\u044F \u0441 \u0430\u0432\u0442\u043E\u0440\u043E\u043C",
+    projectCommunity: "\u041F\u0440\u0438\u0441\u043E\u0435\u0434\u0438\u043D\u044F\u0439\u0442\u0435\u0441\u044C",
+    shareFeedback: "\u041F\u043E\u0434\u0435\u043B\u0438\u0442\u044C\u0441\u044F \u043E\u0442\u0437\u044B\u0432\u043E\u043C",
+    starOnGitHub: "\u041F\u043E\u0441\u0442\u0430\u0432\u0438\u0442\u044C \u0437\u0432\u0435\u0437\u0434\u0443 \u043D\u0430 GitHub",
     blankLineOnly: "\u041E\u0442\u043A\u0440\u044B\u0432\u0430\u0442\u044C \u0442\u043E\u043B\u044C\u043A\u043E \u043D\u0430 \u043F\u0443\u0441\u0442\u044B\u0445 \u0441\u0442\u0440\u043E\u043A\u0430\u0445",
     blankLineOnlyDescription: "\u041C\u0435\u043D\u044E \u043E\u0442\u043A\u0440\u044B\u0432\u0430\u0435\u0442\u0441\u044F \u0442\u043E\u043B\u044C\u043A\u043E \u043F\u0440\u0438 \u0432\u0432\u043E\u0434\u0435 / \u0432 \u043D\u0430\u0447\u0430\u043B\u0435 \u043F\u0443\u0441\u0442\u043E\u0439 \u0441\u0442\u0440\u043E\u043A\u0438.",
     typingPlaceholder: "\u041F\u043E\u0434\u0441\u043A\u0430\u0437\u043A\u0430 \u043F\u0440\u0438 \u0432\u0432\u043E\u0434\u0435",
@@ -3598,6 +3846,30 @@ var ru = {
 // src/i18n/zh.ts
 var zh = {
   messages: {
+    paragraphIndentName: "\u6BB5\u843D\u7F29\u8FDB",
+    insertSpecialCharacters: "\u63D2\u5165\u7279\u6B8A\u5B57\u7B26",
+    indentCharacters: "\u7F29\u8FDB\u5B57\u7B26\uFF08\u4E24\u683C\uFF09",
+    fullWidthSpace: "\u5168\u89D2\u7A7A\u683C",
+    tabCharacter: "\u5236\u8868\u7B26\uFF08Tab\uFF09",
+    nonBreakingSpace: "\u4E0D\u6362\u884C\u7A7A\u683C",
+    customCommandCharactersPresent: "\u6587\u672C\u5305\u542B\uFF1A{characters}",
+    customCommandIntro: "\u586B\u5199\u547D\u4EE4\u540D\u79F0\u548C\u8981\u590D\u7528\u7684\u6587\u672C\u5E76\u4FDD\u5B58\u3002\u5728\u7B14\u8BB0\u4E2D\u8F93\u5165 / \u5E76\u641C\u7D22\u8BE5\u540D\u79F0\uFF0C\u5373\u53EF\u5728\u5149\u6807\u5904\u539F\u6837\u63D2\u5165\uFF0C\u4FDD\u7559\u7A7A\u683C\u548C\u6362\u884C\u3002",
+    insertAtCursor: "\u5728\u5149\u6807\u5904\u63D2\u5165{command}",
+    insertAtCursorAction: "\u5728\u5149\u6807\u5904\u63D2\u5165",
+    addCustomCommand: "\u6DFB\u52A0\u81EA\u5B9A\u4E49\u547D\u4EE4",
+    editCustomCommandTitle: "\u7F16\u8F91\u81EA\u5B9A\u4E49\u547D\u4EE4",
+    editCustomCommand: "\u7F16\u8F91{command}",
+    customCommandName: "\u540D\u79F0",
+    customCommandText: "\u63D2\u5165\u6587\u672C",
+    deleteCustomCommand: "\u5220\u9664",
+    deleteNamedCustomCommand: "\u5220\u9664{command}",
+    confirmCustomCommandDelete: "\u5220\u9664\u300C{command}\u300D\u8FD9\u6761\u81EA\u5B9A\u4E49\u547D\u4EE4\uFF1F",
+    cancel: "\u53D6\u6D88",
+    customCommandNameRequired: "\u8BF7\u8F93\u5165\u547D\u4EE4\u540D\u79F0\u3002",
+    customCommandTextRequired: "\u8BF7\u8F93\u5165\u8981\u63D2\u5165\u7684\u6587\u672C\u3002",
+    customCommandDuplicate: "\u5DF2\u6709\u540C\u540D\u7684\u81EA\u5B9A\u4E49\u547D\u4EE4\u3002",
+    customCommandDeleteBlocked: "\u8BF7\u5148\u663E\u793A\u53E6\u4E00\u6761\u547D\u4EE4\uFF0C\u81F3\u5C11\u4FDD\u7559 5 \u6761\u53EF\u89C1\u547D\u4EE4\u3002",
+    customCommandSaveFailed: "\u4FDD\u5B58\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002",
     insert: "\u63D2\u5165{command}",
     insertBelow: "\u5728\u4E0B\u65B9\u63D2\u5165{command}",
     convertTo: "\u8F6C\u6362\u4E3A{command}",
@@ -3642,8 +3914,9 @@ var zh = {
     linkUrl: "\u94FE\u63A5\u5730\u5740",
     save: "\u4FDD\u5B58",
     tableColumn: "\u5217 {number}",
-    feedback: "\u6709\u95EE\u9898\u6216\u5EFA\u8BAE\uFF1F",
-    contact: "\u8054\u7CFB\u4F5C\u8005",
+    projectCommunity: "\u4E00\u8D77\u6539\u8FDB",
+    shareFeedback: "\u5EFA\u8BAE\u4E0E\u53CD\u9988",
+    starOnGitHub: "\u5728 GitHub \u70B9 Star",
     blankLineOnly: "\u4EC5\u5728\u7A7A\u767D\u884C\u89E6\u53D1",
     blankLineOnlyDescription: "\u4EC5\u5728\u7A7A\u767D\u884C\u5F00\u5934\u8F93\u5165 / \u65F6\u6253\u5F00\u547D\u4EE4\u83DC\u5355\u3002",
     typingPlaceholder: "\u8F93\u5165\u63D0\u793A",
@@ -3701,6 +3974,30 @@ var zh = {
 // src/i18n/zh-TW.ts
 var zhTW = {
   messages: {
+    paragraphIndentName: "\u6BB5\u843D\u7E2E\u6392",
+    insertSpecialCharacters: "\u63D2\u5165\u7279\u6B8A\u5B57\u5143",
+    indentCharacters: "\u7E2E\u6392\u5B57\u5143\uFF08\u5169\u683C\uFF09",
+    fullWidthSpace: "\u5168\u5F62\u7A7A\u683C",
+    tabCharacter: "\u5B9A\u4F4D\u5B57\u5143\uFF08Tab\uFF09",
+    nonBreakingSpace: "\u4E0D\u63DB\u884C\u7A7A\u683C",
+    customCommandCharactersPresent: "\u6587\u5B57\u5305\u542B\uFF1A{characters}",
+    customCommandIntro: "\u586B\u5BEB\u6307\u4EE4\u540D\u7A31\u548C\u8981\u91CD\u8907\u4F7F\u7528\u7684\u6587\u5B57\u4E26\u5132\u5B58\u3002\u5728\u7B46\u8A18\u4E2D\u8F38\u5165 / \u4E26\u641C\u5C0B\u8A72\u540D\u7A31\uFF0C\u5373\u53EF\u5728\u6E38\u6A19\u8655\u63D2\u5165\u539F\u6587\uFF0C\u4FDD\u7559\u7A7A\u683C\u548C\u63DB\u884C\u3002",
+    insertAtCursor: "\u5728\u6E38\u6A19\u8655\u63D2\u5165{command}",
+    insertAtCursorAction: "\u5728\u6E38\u6A19\u8655\u63D2\u5165",
+    addCustomCommand: "\u65B0\u589E\u81EA\u8A02\u6307\u4EE4",
+    editCustomCommandTitle: "\u7DE8\u8F2F\u81EA\u8A02\u6307\u4EE4",
+    editCustomCommand: "\u7DE8\u8F2F{command}",
+    customCommandName: "\u540D\u7A31",
+    customCommandText: "\u63D2\u5165\u6587\u5B57",
+    deleteCustomCommand: "\u522A\u9664",
+    deleteNamedCustomCommand: "\u522A\u9664{command}",
+    confirmCustomCommandDelete: "\u522A\u9664\u300C{command}\u300D\u9019\u689D\u81EA\u8A02\u6307\u4EE4\uFF1F",
+    cancel: "\u53D6\u6D88",
+    customCommandNameRequired: "\u8ACB\u8F38\u5165\u6307\u4EE4\u540D\u7A31\u3002",
+    customCommandTextRequired: "\u8ACB\u8F38\u5165\u8981\u63D2\u5165\u7684\u6587\u5B57\u3002",
+    customCommandDuplicate: "\u5DF2\u6709\u540C\u540D\u7684\u81EA\u8A02\u6307\u4EE4\u3002",
+    customCommandDeleteBlocked: "\u8ACB\u5148\u986F\u793A\u53E6\u4E00\u689D\u6307\u4EE4\uFF0C\u81F3\u5C11\u4FDD\u7559 5 \u689D\u53EF\u898B\u6307\u4EE4\u3002",
+    customCommandSaveFailed: "\u5132\u5B58\u5931\u6557\uFF0C\u8ACB\u518D\u8A66\u4E00\u6B21\u3002",
     insert: "\u63D2\u5165{command}",
     insertBelow: "\u5728\u4E0B\u65B9\u63D2\u5165{command}",
     convertTo: "\u8F49\u63DB\u70BA{command}",
@@ -3745,8 +4042,9 @@ var zhTW = {
     linkUrl: "\u9023\u7D50\u7DB2\u5740",
     save: "\u5132\u5B58",
     tableColumn: "\u6B04 {number}",
-    feedback: "\u6709\u554F\u984C\u6216\u5EFA\u8B70\uFF1F",
-    contact: "\u806F\u7D61\u4F5C\u8005",
+    projectCommunity: "\u4E00\u8D77\u6539\u9032",
+    shareFeedback: "\u5EFA\u8B70\u8207\u56DE\u994B",
+    starOnGitHub: "\u5728 GitHub \u52A0\u661F",
     blankLineOnly: "\u50C5\u5728\u7A7A\u767D\u884C\u958B\u555F",
     blankLineOnlyDescription: "\u50C5\u5728\u7A7A\u767D\u884C\u958B\u982D\u8F38\u5165 / \u6642\u958B\u555F\u9078\u55AE\u3002",
     typingPlaceholder: "\u8F38\u5165\u63D0\u793A",
@@ -3914,11 +4212,228 @@ function blockLabel(type) {
   }
 }
 
+// src/components/custom-command-modal.ts
+var import_obsidian3 = require("obsidian");
+var paragraphIndent = "\u200C\u3000\u3000";
+var fullWidthSpace = "\u3000";
+var characterPresets = [
+  { label: "indentCharacters", shortcutLabel: () => t("paragraphIndentName"), value: paragraphIndent },
+  { label: "fullWidthSpace", value: fullWidthSpace },
+  { label: "tabCharacter", shortcutLabel: () => "Tab", value: "	" },
+  { label: "nonBreakingSpace", value: "\xA0" }
+];
+var nextTextFieldId = 0;
+var CustomCommandModal = class extends import_obsidian3.Modal {
+  constructor(app, command, save2, done) {
+    super(app);
+    this.command = command;
+    this.save = save2;
+    this.done = done;
+  }
+  onOpen() {
+    var _a2, _b, _c, _d, _e;
+    this.modalEl.classList.add("ta-custom-command-dialog");
+    const form = this.contentEl.createDiv({ cls: "ta-custom-command-form" });
+    const header = form.createEl("header", { cls: "ta-custom-command-header" });
+    header.createEl("h2", { text: t(this.command ? "editCustomCommandTitle" : "addCustomCommand") });
+    header.createEl("p", { cls: "ta-custom-command-intro", text: t("customCommandIntro") });
+    const nameLabel = form.createEl("label", { text: t("customCommandName") });
+    const name2 = nameLabel.createEl("input", { attr: { type: "text" } });
+    name2.value = (_b = (_a2 = this.command) == null ? void 0 : _a2.name) != null ? _b : "";
+    const textField = form.createDiv({ cls: "ta-custom-command-text-field" });
+    const textTools = textField.createDiv({ cls: "ta-custom-command-text-tools" });
+    const textId = `ta-custom-command-text-${++nextTextFieldId}`;
+    const textLabel = textTools.createEl("label", { text: t("customCommandText"), attr: { for: textId } });
+    const shortcuts = textTools.createDiv({ cls: "ta-custom-command-character-shortcuts" });
+    const insertCharacters = textTools.createEl("button", {
+      text: t("insertSpecialCharacters"),
+      attr: { type: "button", "aria-haspopup": "menu", "aria-expanded": "false" }
+    });
+    insertCharacters.hidden = true;
+    (0, import_obsidian3.setIcon)(insertCharacters.createSpan({ attr: { "aria-hidden": "true" } }), "chevron-down");
+    const text = textField.createEl("textarea", { attr: { id: textId, rows: "4", spellcheck: "false" } });
+    text.value = (_d = (_c = this.command) == null ? void 0 : _c.text) != null ? _d : "";
+    const characterStatus = textField.createDiv({ cls: "ta-custom-command-character-status", attr: { role: "status" } });
+    const updateCharacterStatus = () => {
+      const withoutIndent = text.value.split(paragraphIndent).join("");
+      const labels = characterPresets.filter(({ value }) => (value === fullWidthSpace ? withoutIndent : text.value).includes(value)).map(({ label }) => t(label));
+      characterStatus.textContent = labels.length ? t("customCommandCharactersPresent", { characters: labels.join(" \xB7 ") }) : "";
+      characterStatus.hidden = !labels.length;
+    };
+    text.addEventListener("input", updateCharacterStatus);
+    const insertCharacter = (value) => {
+      const isIndent = value === paragraphIndent;
+      if (!isIndent || text.value !== paragraphIndent) {
+        text.setRangeText(value, text.selectionStart, text.selectionEnd, "end");
+      }
+      if (isIndent && !name2.value.trim())
+        name2.value = t("paragraphIndentName");
+      updateCharacterStatus();
+      text.focus();
+    };
+    const shortcutButtons = characterPresets.map((preset) => {
+      const label = t(preset.label);
+      const button = shortcuts.createEl("button", {
+        text: "shortcutLabel" in preset ? preset.shortcutLabel() : label,
+        attr: { type: "button", title: label }
+      });
+      button.onclick = () => insertCharacter(preset.value);
+      return button;
+    });
+    insertCharacters.onclick = (event) => {
+      var _a3, _b2;
+      if (this.characterMenu) {
+        this.characterMenu.hide();
+        return;
+      }
+      const menu = new import_obsidian3.Menu();
+      this.characterMenu = menu;
+      (_a3 = menu.setNoIcon) == null ? void 0 : _a3.call(menu);
+      (_b2 = menu.setParentElement) == null ? void 0 : _b2.call(menu, insertCharacters);
+      for (const { label, value } of characterPresets) {
+        menu.addItem((item) => item.setTitle(t(label)).onClick(() => insertCharacter(value)));
+      }
+      menu.onHide(() => {
+        if (this.characterMenu !== menu)
+          return;
+        this.characterMenu = void 0;
+        insertCharacters.setAttribute("aria-expanded", "false");
+      });
+      const { left, bottom } = insertCharacters.getBoundingClientRect();
+      insertCharacters.setAttribute("aria-expanded", "true");
+      if (typeof menu.showAtPosition === "function") {
+        menu.showAtPosition({ x: left, y: bottom }, insertCharacters.ownerDocument);
+      } else {
+        menu.showAtMouseEvent(event);
+      }
+    };
+    const document2 = textTools.ownerDocument;
+    const hostWindow = document2.defaultView;
+    if (hostWindow) {
+      const updateCharacterLayout = () => {
+        var _a3;
+        if (!textTools.clientWidth)
+          return;
+        shortcuts.hidden = false;
+        const gap = parseFloat(hostWindow.getComputedStyle(textTools).columnGap) || 0;
+        const requiredWidth = Math.ceil(textLabel.getBoundingClientRect().width + shortcuts.getBoundingClientRect().width + gap);
+        this.modalEl.style.setProperty("--ta-custom-command-toolbar-width", `${requiredWidth}px`);
+        const compact = textTools.clientWidth < Math.max(360, requiredWidth);
+        shortcuts.hidden = compact;
+        insertCharacters.hidden = !compact;
+        if (!compact)
+          (_a3 = this.characterMenu) == null ? void 0 : _a3.hide();
+      };
+      updateCharacterLayout();
+      if (hostWindow.ResizeObserver) {
+        this.characterToolsObserver = new hostWindow.ResizeObserver(updateCharacterLayout);
+        this.characterToolsObserver.observe(textTools);
+      }
+      void ((_e = document2.fonts) == null ? void 0 : _e.ready.then(() => {
+        if (textTools.isConnected)
+          updateCharacterLayout();
+      }));
+    }
+    updateCharacterStatus();
+    const feedback = form.createEl("p", { attr: { role: "status" } });
+    feedback.hidden = true;
+    const show = (message) => {
+      feedback.textContent = t(message);
+      feedback.hidden = false;
+    };
+    const actions = form.createDiv({ cls: "ta-custom-command-actions" });
+    const cancel = actions.createEl("button", { text: t("cancel"), attr: { type: "button" } });
+    const submit = actions.createEl("button", { text: t("save"), cls: "mod-cta", attr: { type: "button" } });
+    const controls = [name2, text, ...shortcutButtons, insertCharacters, cancel, submit];
+    submit.onclick = async () => {
+      const label = name2.value.trim();
+      if (!label) {
+        show("customCommandNameRequired");
+        name2.focus();
+        return;
+      }
+      if (!text.value.length) {
+        show("customCommandTextRequired");
+        text.focus();
+        return;
+      }
+      for (const control of controls)
+        control.disabled = true;
+      try {
+        const error = await this.save({ name: label, text: text.value });
+        if (error) {
+          show(error);
+          return;
+        }
+        this.close();
+        this.done();
+      } catch (e) {
+        show("customCommandSaveFailed");
+      } finally {
+        for (const control of controls)
+          control.disabled = false;
+      }
+    };
+    cancel.onclick = () => this.close();
+    name2.focus();
+  }
+  onClose() {
+    var _a2;
+    (_a2 = this.characterToolsObserver) == null ? void 0 : _a2.disconnect();
+    this.characterToolsObserver = void 0;
+    const menu = this.characterMenu;
+    this.characterMenu = void 0;
+    menu == null ? void 0 : menu.hide();
+    this.contentEl.empty();
+  }
+};
+var DeleteCustomCommandModal = class extends import_obsidian3.Modal {
+  constructor(app, name2, remove, done) {
+    super(app);
+    this.name = name2;
+    this.remove = remove;
+    this.done = done;
+  }
+  onOpen() {
+    const content2 = this.contentEl.createDiv({ cls: "ta-custom-command-form" });
+    content2.createEl("h2", { text: t("deleteCustomCommand") });
+    content2.createEl("p", { cls: "ta-custom-command-delete-prompt", text: t("confirmCustomCommandDelete", { command: this.name }) });
+    const errorMessage = content2.createEl("p", { attr: { role: "status" } });
+    errorMessage.hidden = true;
+    const actions = content2.createDiv({ cls: "ta-custom-command-actions" });
+    const cancel = actions.createEl("button", { text: t("cancel"), attr: { type: "button" } });
+    const confirm = actions.createEl("button", { text: t("deleteCustomCommand"), cls: "mod-warning", attr: { type: "button" } });
+    cancel.onclick = () => this.close();
+    confirm.onclick = async () => {
+      confirm.disabled = cancel.disabled = true;
+      let error;
+      try {
+        error = await this.remove();
+      } catch (e) {
+        error = "customCommandSaveFailed";
+      }
+      if (error) {
+        errorMessage.textContent = t(error);
+        errorMessage.hidden = false;
+        confirm.disabled = cancel.disabled = false;
+        return;
+      }
+      this.close();
+      this.done();
+    };
+    cancel.focus();
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+
 // src/components/plugin-setting.ts
+var repositoryUrl = "https://github.com/Jambo2018/notion-assistant-plugin";
 function visibilitySummary(settings) {
   return t("visibleCommands", { visible: settings.cmdsSorting.length, total: settings.commandOrder.length });
 }
-var ExampleSettingTab = class extends import_obsidian3.PluginSettingTab {
+var ExampleSettingTab = class extends import_obsidian4.PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
@@ -3935,24 +4450,18 @@ var ExampleSettingTab = class extends import_obsidian3.PluginSettingTab {
     const page = this.createPage();
     const header = page.createDiv({ cls: "ta-settings-header" });
     header.createEl("h2", { text: "Typing Assistant" });
-    const contact = header.createEl("a", {
-      text: t("contact"),
-      href: "https://github.com/Jambo2018/notion-assistant-plugin",
-      attr: { title: t("feedback").trim() }
-    });
-    icon(contact.createSpan(), "external-link", "\u2197");
     page.createEl("h3", { text: t("editorPreferences") });
     const basic = page.createDiv({ cls: "ta-settings-basic" });
     const { settings } = this.plugin;
-    new import_obsidian3.Setting(basic).setName(t("blankLineOnly")).setDesc(t("blankLineOnlyDescription")).addToggle((toggle) => toggle.setValue(settings.nonEmptyLineDisabled).onChange((value) => {
+    new import_obsidian4.Setting(basic).setName(t("blankLineOnly")).setDesc(t("blankLineOnlyDescription")).addToggle((toggle) => toggle.setValue(settings.nonEmptyLineDisabled).onChange((value) => {
       settings.nonEmptyLineDisabled = value;
       return this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(basic).setName(t("typingPlaceholder")).setDesc(t("typingPlaceholderDescription")).addToggle((toggle) => toggle.setValue(settings.showPlaceholder).onChange((value) => {
+    new import_obsidian4.Setting(basic).setName(t("typingPlaceholder")).setDesc(t("typingPlaceholderDescription")).addToggle((toggle) => toggle.setValue(settings.showPlaceholder).onChange((value) => {
       settings.showPlaceholder = value;
       return this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(basic).setName(t("selectionOptions")).setDesc(t("selectionOptionsDescription")).addToggle((toggle) => toggle.setValue(!settings.disableSelectionMenu).onChange((value) => {
+    new import_obsidian4.Setting(basic).setName(t("selectionOptions")).setDesc(t("selectionOptionsDescription")).addToggle((toggle) => toggle.setValue(!settings.disableSelectionMenu).onChange((value) => {
       settings.disableSelectionMenu = !value;
       return this.plugin.saveSettings();
     }));
@@ -3963,10 +4472,22 @@ var ExampleSettingTab = class extends import_obsidian3.PluginSettingTab {
     label.createSpan({ cls: "ta-settings-count", text: visibilitySummary(settings) });
     icon(manage.createSpan({ cls: "ta-settings-chevron" }), "chevron-right", "\u203A");
     manage.onclick = () => this.showCommands();
+    const support = page.createEl("footer", { cls: "ta-settings-support" });
+    support.createEl("h3", { text: t("projectCommunity") });
+    const links = support.createDiv({ cls: "ta-settings-support-links" });
+    const feedback = links.createEl("a", { href: repositoryUrl + "/issues", attr: { target: "_blank", rel: "noopener noreferrer" } });
+    icon(feedback.createSpan(), "message-square", "\u{1F4AC}");
+    feedback.createSpan({ text: t("shareFeedback") });
+    icon(feedback.createSpan(), "external-link", "\u2197");
+    const star = links.createEl("a", { href: repositoryUrl, attr: { target: "_blank", rel: "noopener noreferrer" } });
+    icon(star.createSpan(), "star", "\u2606");
+    star.createSpan({ text: t("starOnGitHub") });
+    icon(star.createSpan(), "external-link", "\u2197");
     if (restoreFocus)
       manage.focus();
   }
-  showCommands() {
+  showCommands(focus) {
+    var _a2;
     const page = this.createPage();
     const back = page.createEl("button", { cls: "ta-settings-back", attr: { type: "button" } });
     icon(back.createSpan(), "chevron-left", "\u2039");
@@ -3975,20 +4496,24 @@ var ExampleSettingTab = class extends import_obsidian3.PluginSettingTab {
     const header = page.createDiv({ cls: "ta-settings-header" });
     const title = header.createEl("h2", { text: t("commandsMenu"), attr: { tabindex: "-1" } });
     const count2 = header.createSpan({ cls: "ta-settings-count", attr: { "aria-live": "polite" } });
-    const search = page.createEl("input", {
+    const controls = page.createDiv({ cls: "ta-command-controls" });
+    const search = controls.createEl("input", {
       cls: "ta-settings-search",
       attr: { type: "search", placeholder: t("findCommand"), "aria-label": t("findCommand") }
     });
+    const add = controls.createEl("button", { cls: "ta-add-custom-command", text: t("addCustomCommand"), attr: { type: "button" } });
+    add.onclick = () => this.openCustomCommand(page);
     const hint = page.createEl("p", { cls: "ta-settings-hint" });
     const list = page.createDiv({ cls: "ta-command-settings-list", attr: { role: "list", "aria-label": t("commandsMenu") } });
     const empty = page.createEl("p", { cls: "ta-settings-empty", text: t("noCommandMatches"), attr: { role: "status" } });
     const { settings } = this.plugin;
     const visible = new Set(settings.cmdsSorting);
     const locale = activeLocale();
+    const custom = new Map(settings.customCommands.map((command) => [command.id, command]));
     const rows = /* @__PURE__ */ new Map();
     const update = () => {
-      var _a2;
-      const query = search.value.trim().toLocaleLowerCase();
+      var _a3;
+      const query = search.value.trim().normalize("NFC").toLocaleLowerCase();
       let matches2 = 0;
       for (const [cmd, { row, terms, toggle, up, down }] of rows) {
         row.hidden = !terms.some((term) => term.includes(query));
@@ -3996,10 +4521,10 @@ var ExampleSettingTab = class extends import_obsidian3.PluginSettingTab {
           matches2++;
         up.disabled = !!query || row === list.firstElementChild;
         down.disabled = !!query || row === list.lastElementChild;
-        toggle.setDisabled(visible.size <= 5 && visible.has(cmd));
+        toggle.setDisabled(visible.size <= MIN_VISIBLE_COMMANDS && visible.has(cmd));
         row.classList.toggle("is-hidden-command", !visible.has(cmd));
       }
-      (_a2 = this.sortable) == null ? void 0 : _a2.option("disabled", !!query);
+      (_a3 = this.sortable) == null ? void 0 : _a3.option("disabled", !!query);
       list.classList.toggle("is-filtered", !!query);
       list.hidden = matches2 === 0;
       empty.hidden = matches2 > 0;
@@ -4008,16 +4533,41 @@ var ExampleSettingTab = class extends import_obsidian3.PluginSettingTab {
     };
     const save2 = () => {
       const commandOrder = Array.from(list.children, (row) => row.dataset.cmd);
-      Object.assign(settings, normalizeCommandOrder({ commandOrder, cmdsSorting: [...visible] }));
+      Object.assign(settings, normalizeCommandOrder({ commandOrder, cmdsSorting: [...visible] }, settings.customCommands));
       update();
       return this.plugin.saveSettings();
     };
     for (const cmd of settings.commandOrder) {
-      const name2 = commandLabel(cmd, locale);
+      const builtIn = isCustomCommandId(cmd) ? void 0 : cmd;
+      const command = isCustomCommandId(cmd) ? custom.get(cmd) : void 0;
+      if (!builtIn && !command)
+        continue;
+      const name2 = builtIn ? commandLabel(builtIn, locale) : command.name;
       const row = list.createDiv({ cls: "ta-command-setting", attr: { "data-cmd": cmd, role: "listitem" } });
       icon(row.createSpan({ cls: "ta-command-setting-grip" }), "grip-vertical", "\u283F");
-      icon(row.createSpan({ cls: "ta-command-setting-icon" }), CMD_CONFIG[cmd].icon);
+      icon(row.createSpan({ cls: "ta-command-setting-icon" }), builtIn ? CMD_CONFIG[builtIn].icon : "file-text");
       row.createSpan({ cls: "ta-command-name", text: name2 });
+      let edit;
+      if (command) {
+        const actions = row.createDiv({ cls: "ta-custom-command-row-actions" });
+        const label = t("editCustomCommand", { command: name2 });
+        edit = actions.createEl("button", {
+          cls: "ta-edit-custom-command",
+          attr: { type: "button", title: label, "aria-label": label }
+        });
+        icon(edit.createSpan(), "pencil", "\u270E");
+        edit.onclick = () => this.openCustomCommand(page, command);
+        const deleteLabel = t("deleteNamedCustomCommand", { command: name2 });
+        const remove = actions.createEl("button", {
+          cls: "ta-delete-custom-command",
+          attr: { type: "button", title: deleteLabel, "aria-label": deleteLabel }
+        });
+        icon(remove.createSpan(), "trash-2", "\xD7");
+        remove.onclick = () => new DeleteCustomCommandModal(this.app, name2, () => this.saveCustomCommand(command.id), () => {
+          if (this.containerEl.contains(page))
+            this.showCommands("add");
+        }).open();
+      }
       const moves = row.createDiv({ cls: "ta-command-moves" });
       const moveButton = (direction) => {
         const upwards = direction === "up";
@@ -4025,25 +4575,25 @@ var ExampleSettingTab = class extends import_obsidian3.PluginSettingTab {
         const button = moves.createEl("button", { attr: { type: "button", title: label, "aria-label": label } });
         icon(button.createSpan(), "arrow-" + direction, upwards ? "\u2191" : "\u2193");
         button.onclick = async () => {
-          var _a2;
+          var _a3;
           const neighbor = upwards ? row.previousElementSibling : row.nextElementSibling;
           if (!neighbor || button.disabled)
             return;
           list.insertBefore(row, upwards ? neighbor : neighbor.nextElementSibling);
           const saved = save2();
-          const controls = rows.get(cmd);
-          const opposite = upwards ? controls.down : controls.up;
+          const controls2 = rows.get(cmd);
+          const opposite = upwards ? controls2.down : controls2.up;
           (button.disabled ? opposite : button).focus();
-          (_a2 = row.scrollIntoView) == null ? void 0 : _a2.call(row, { block: "nearest" });
+          (_a3 = row.scrollIntoView) == null ? void 0 : _a3.call(row, { block: "nearest" });
           await saved;
         };
         return button;
       };
       const up = moveButton("up");
       const down = moveButton("down");
-      const toggle = new import_obsidian3.ToggleComponent(row);
+      const toggle = new import_obsidian4.ToggleComponent(row);
       toggle.setTooltip(t("showInInitialMenu")).setValue(visible.has(cmd)).onChange((value) => {
-        if (!value && visible.has(cmd) && visible.size <= 5) {
+        if (!value && visible.has(cmd) && visible.size <= MIN_VISIBLE_COMMANDS) {
           toggle.setValue(true);
           return;
         }
@@ -4054,7 +4604,8 @@ var ExampleSettingTab = class extends import_obsidian3.PluginSettingTab {
         return save2();
       });
       toggle.toggleEl.setAttribute("aria-label", name2 + " \xB7 " + t("showInInitialMenu"));
-      rows.set(cmd, { row, up, down, toggle, terms: commandSearchTerms(cmd, locale).map((term) => term.toLocaleLowerCase()) });
+      const terms = builtIn ? commandSearchTerms(builtIn, locale) : [name2];
+      rows.set(cmd, { row, up, down, toggle, edit, terms: terms.map((term) => term.normalize("NFC").toLocaleLowerCase()) });
     }
     this.sortable = new sortable_esm_default(list, { handle: ".ta-command-setting-grip", onEnd: save2 });
     search.oninput = () => {
@@ -4075,7 +4626,46 @@ var ExampleSettingTab = class extends import_obsidian3.PluginSettingTab {
       }
     });
     update();
-    title.focus();
+    const target = focus === "add" ? add : focus && ((_a2 = rows.get(focus)) == null ? void 0 : _a2.edit);
+    (target || title).focus();
+  }
+  openCustomCommand(page, command) {
+    var _a2;
+    const id = (_a2 = command == null ? void 0 : command.id) != null ? _a2 : newCustomCommandId();
+    new CustomCommandModal(this.app, command, (draft) => this.saveCustomCommand(id, draft), () => {
+      if (this.containerEl.contains(page))
+        this.showCommands(id);
+    }).open();
+  }
+  async saveCustomCommand(id, draft) {
+    const { settings } = this.plugin;
+    if (!draft && settings.cmdsSorting.includes(id) && settings.cmdsSorting.length <= MIN_VISIBLE_COMMANDS) {
+      return "customCommandDeleteBlocked";
+    }
+    const nameKey = (name2) => name2.normalize("NFC").toLowerCase();
+    if (draft && settings.customCommands.some((command) => command.id !== id && nameKey(command.name) === nameKey(draft.name))) {
+      return "customCommandDuplicate";
+    }
+    const previous = {
+      customCommands: settings.customCommands,
+      commandOrder: settings.commandOrder,
+      cmdsSorting: settings.cmdsSorting,
+      disabledCmdsSorting: settings.disabledCmdsSorting
+    };
+    const customCommands = settings.customCommands.filter((command) => command.id !== id);
+    if (draft)
+      customCommands.push({ id, ...draft });
+    const next = { customCommands, ...normalizeCommandOrder(settings, customCommands) };
+    Object.assign(settings, next);
+    try {
+      await this.plugin.saveSettings();
+    } catch (error) {
+      if (settings.customCommands === next.customCommands && settings.commandOrder === next.commandOrder) {
+        Object.assign(settings, previous);
+        this.plugin.refreshSettings();
+      }
+      throw error;
+    }
   }
   hide() {
     var _a2;
@@ -4085,42 +4675,71 @@ var ExampleSettingTab = class extends import_obsidian3.PluginSettingTab {
 };
 
 // src/util/link-bookmark.ts
-var generateBookMark = (content2) => {
+function webUrl(value, base) {
+  if (!value || /[\\\t\r\n]/.test(value))
+    return;
+  try {
+    const url = new URL(value, base);
+    if (url.protocol === "https:" || url.protocol === "http:")
+      return url;
+  } catch (e) {
+  }
+}
+function bookmarkPageUrl(value) {
+  const url = value.trim();
+  if (/^https?:\/\/[^/\s]/i.test(url))
+    return webUrl(url);
+}
+function bookmarkImageUrl(value, page) {
   var _a2;
-  const obj = {};
-  ((_a2 = content2.split("\n")) != null ? _a2 : []).forEach((item) => {
-    var _a3;
-    const [str, key, value = ""] = (_a3 = item.match(/([^:]+):(.*)/)) != null ? _a3 : [];
-    obj[key] = value;
-  });
-  const linkDiv = createDiv();
-  linkDiv.setAttribute("class", "ta-bookmark");
-  linkDiv.onclick = () => {
-    window.open(obj.url);
-  };
-  const contentDiv = createDiv({ parent: linkDiv, cls: "ta-bookmark-content" });
-  if (obj.title) {
-    contentDiv.createDiv({ cls: "ta-bookmark-title", text: obj.title });
+  const url = value.trim();
+  if (/^data:image\/[a-z0-9][a-z0-9.+-]*[;,]/i.test(url))
+    return url;
+  return (_a2 = webUrl(url, page)) == null ? void 0 : _a2.href;
+}
+function generateBookMark(content2, document2) {
+  var _a2, _b, _c;
+  const fields = /* @__PURE__ */ new Map();
+  for (const line of content2.split(/\r?\n/)) {
+    const separator = line.indexOf(":");
+    if (separator > 0)
+      fields.set(line.slice(0, separator).trim(), line.slice(separator + 1));
   }
-  if (obj.description) {
-    contentDiv.createDiv({
-      cls: "ta-bookmark-description",
-      text: obj.description
-    });
+  const card = document2.createElement("div");
+  card.className = "ta-bookmark";
+  const url = (_a2 = fields.get("url")) != null ? _a2 : "";
+  const page = bookmarkPageUrl(url);
+  if (page) {
+    card.classList.add("is-clickable");
+    card.onclick = () => {
+      var _a3;
+      return (_a3 = document2.defaultView) == null ? void 0 : _a3.open(page.href, "_blank", "noopener,noreferrer");
+    };
   }
-  const urlDiv = contentDiv.createDiv({ cls: "ta-bookmark-url" });
-  if (obj.logo) {
-    urlDiv.createDiv({
-      cls: "ta-bookmark-url-logo",
-      attr: { style: `background-image: url('${obj.logo}')` }
-    });
+  const body = card.createDiv({ cls: "ta-bookmark-content" });
+  const title = fields.get("title");
+  const description = fields.get("description");
+  if (title)
+    body.createDiv({ cls: "ta-bookmark-title", text: title });
+  if (description)
+    body.createDiv({ cls: "ta-bookmark-description", text: description });
+  const footer = body.createDiv({ cls: "ta-bookmark-url" });
+  const logo = bookmarkImageUrl((_b = fields.get("logo")) != null ? _b : "", page);
+  if (logo) {
+    const image = footer.createEl("img", { cls: "ta-bookmark-url-logo", attr: { alt: "" } });
+    image.addEventListener("error", () => image.remove(), { once: true });
+    image.src = logo;
   }
-  urlDiv.createSpan({ cls: "ta-bookmark-url-text", text: obj.url });
-  if (obj.coverImg) {
-    linkDiv.createDiv({ cls: "ta-bookmark-cover", attr: { style: `background-image: url('${obj.coverImg}')` } });
+  footer.createSpan({ cls: "ta-bookmark-url-text", text: url });
+  const cover = bookmarkImageUrl((_c = fields.get("coverImg")) != null ? _c : "", page);
+  if (cover) {
+    const preview = card.createDiv({ cls: "ta-bookmark-cover" });
+    const image = preview.createEl("img", { attr: { alt: "", loading: "lazy" } });
+    image.addEventListener("error", () => preview.remove(), { once: true });
+    image.src = cover;
   }
-  return linkDiv;
-};
+  return card;
+}
 
 // src/util/cmd-generate.ts
 function loadCommands() {
@@ -4133,20 +4752,10 @@ function loadCommands() {
 }
 
 // src/editor/controller.ts
-var import_obsidian6 = require("obsidian");
+var import_obsidian7 = require("obsidian");
 var import_view = require("@codemirror/view");
 var import_state = require("@codemirror/state");
 var import_commands = require("@codemirror/commands");
-
-// src/editor/search.ts
-var import_fuzzy = __toESM(require_fuzzy());
-function searchCommands(order, visible, query) {
-  const q = query.trim().normalize("NFC").toLowerCase();
-  if (!q)
-    return order.filter((id) => visible.includes(id));
-  const locale = activeLocale();
-  return order.filter((id) => commandSearchTerms(id, locale).some((term) => import_fuzzy.default.test(q, term.normalize("NFC"))));
-}
 
 // src/components/command-menu.ts
 function placePanel(menu, rect, viewport, above = false, maxHeight = 400) {
@@ -4166,8 +4775,6 @@ var CommandMenu = class {
     this.selected = 0;
     this.results = [];
     this.rows = [];
-    this.defaultCmds = props.defaultCmds;
-    this.allCmds = props.allCmds;
     this.menu = props.parent.createDiv({ cls: "ta-panel ta-command" });
     this.menu.setAttribute("role", "listbox");
     this.menu.setAttribute("aria-label", t("slashMenu"));
@@ -4177,7 +4784,7 @@ var CommandMenu = class {
     this.hide();
   }
   search(query) {
-    const { results, insertBelow } = this.props.entries(searchCommands(this.allCmds, this.defaultCmds, query));
+    const { results, insertBelow } = this.props.entries(query);
     this.results = results;
     this.selected = Math.max(0, this.results.findIndex((entry) => !entry.reason));
     this.render(insertBelow);
@@ -4187,15 +4794,14 @@ var CommandMenu = class {
   }
   render(insertBelow) {
     this.list.empty();
-    const showRowActions = this.results.some((entry) => entry.action === "convert");
+    const showRowActions = this.results.some((entry) => entry.action === "convert" || insertBelow && entry.atCursor);
     this.hint.hidden = !insertBelow || !this.results.length || showRowActions;
     if (!this.hint.hidden)
       this.hint.textContent = t("insertBelowAction");
     if (!this.results.length)
       this.list.createDiv({ cls: "ta-empty", text: t("noMatches") });
-    this.rows = this.results.map(({ id, action, reason }, i) => {
-      const command = commandLabel(id);
-      const title = t(action === "convert" ? "convertTo" : insertBelow ? "insertBelow" : "insert", { command });
+    this.rows = this.results.map(({ id, action, name: command, iconName, atCursor, reason }, i) => {
+      const title = t(atCursor ? "insertAtCursor" : action === "convert" ? "convertTo" : insertBelow ? "insertBelow" : "insert", { command });
       const row = this.list.createEl("button", {
         cls: "ta-command-row",
         attr: {
@@ -4208,11 +4814,12 @@ var CommandMenu = class {
           "aria-label": reason ? `${title}. ${reason}` : title
         }
       });
-      icon(row.createSpan({ cls: "ta-icon" }), CMD_CONFIG[id].icon);
+      icon(row.createSpan({ cls: "ta-icon" }), iconName);
       const text = row.createSpan({ cls: "ta-command-text" });
       text.createSpan({ cls: "ta-command-label", text: command });
-      if (showRowActions) {
-        text.createSpan({ cls: "ta-command-action", text: t(action === "convert" ? "convertBlockAction" : "insertBelowAction") });
+      if (atCursor || showRowActions) {
+        const actionLabel = atCursor ? "insertAtCursorAction" : action === "convert" ? "convertBlockAction" : "insertBelowAction";
+        text.createSpan({ cls: "ta-command-action", text: t(actionLabel) });
       }
       if (reason)
         row.createSpan({ cls: "ta-command-reason", text: reason });
@@ -5520,6 +6127,7 @@ function buildTree(data) {
   let contextHash = 0, lookAhead = 0;
   function takeNode(parentStart, minPos, children2, positions2, inRepeat, depth) {
     let { id, start, end, size } = cursor;
+    let lookAheadAtStart = lookAhead, contextAtStart = contextHash;
     if (size < 0) {
       cursor.next();
       if (size == -1) {
@@ -5547,7 +6155,6 @@ function buildTree(data) {
       node = new TreeBuffer(data2, end - buffer2.start, nodeSet);
       startPos = buffer2.start - parentStart;
     } else {
-      let lookAheadAtStart = lookAhead, contextAtStart = contextHash;
       let endPos = cursor.pos - size;
       cursor.next();
       let localChildren = [], localPositions = [];
@@ -5556,7 +6163,7 @@ function buildTree(data) {
       while (cursor.pos > endPos) {
         if (localInRepeat >= 0 && cursor.id == localInRepeat && cursor.size >= 0) {
           if (cursor.end <= lastEnd - maxBufferLength) {
-            makeRepeatLeaf(localChildren, localPositions, start, lastGroup, cursor.end, lastEnd, localInRepeat, groupLookAhead, contextHash);
+            makeRepeatLeaf(localChildren, localPositions, start, lastGroup, cursor.end, lastEnd, localInRepeat, groupLookAhead, contextAtStart);
             lastGroup = localChildren.length;
             lastEnd = cursor.end;
             groupLookAhead = lookAhead;
@@ -5567,7 +6174,7 @@ function buildTree(data) {
         } else {
           if (localInRepeat >= 0 && cursor.size == -1 && reused[cursor.id].type == nodeSet.types[localInRepeat]) {
             if (lastGroup < localChildren.length)
-              makeRepeatLeaf(localChildren, localPositions, start, lastGroup, cursor.end, lastEnd, localInRepeat, groupLookAhead, contextHash);
+              makeRepeatLeaf(localChildren, localPositions, start, lastGroup, cursor.end, lastEnd, localInRepeat, groupLookAhead, contextAtStart);
             lastGroup = localChildren.length + 1;
             lastEnd = cursor.start;
             groupLookAhead = lookAhead;
@@ -5576,11 +6183,11 @@ function buildTree(data) {
         }
       }
       if (localInRepeat >= 0 && lastGroup > 0 && lastGroup < localChildren.length)
-        makeRepeatLeaf(localChildren, localPositions, start, lastGroup, start, lastEnd, localInRepeat, groupLookAhead, contextHash);
+        makeRepeatLeaf(localChildren, localPositions, start, lastGroup, start, lastEnd, localInRepeat, groupLookAhead, contextAtStart);
       localChildren.reverse();
       localPositions.reverse();
       if (localInRepeat > -1 && lastGroup > 0) {
-        let make = makeBalanced(type);
+        let make = makeBalanced(type, contextAtStart);
         node = balanceRange(type, localChildren, localPositions, 0, localChildren.length, 0, end - start, make, make);
       } else {
         node = makeTree(type, localChildren, localPositions, end - start, lookAheadAtStart - end, contextAtStart);
@@ -5619,9 +6226,8 @@ function buildTree(data) {
       positions2.push(start - parentStart);
     }
   }
-  function makeBalanced(type) {
+  function makeBalanced(type, contextHash2) {
     return (children2, positions2, length2) => {
-      var _a3;
       let lookAhead2 = 0, lastI = children2.length - 1, last, lookAheadProp;
       if (lastI >= 0 && (last = children2[lastI]) instanceof Tree) {
         if (!lastI && last.type == type && last.length == length2)
@@ -5629,12 +6235,6 @@ function buildTree(data) {
         if (lookAheadProp = last.prop(NodeProp.lookAhead))
           lookAhead2 = positions2[lastI] + last.length + lookAheadProp - length2;
       }
-      let contextHash2 = 0;
-      for (let i = 0; i < children2.length; i++)
-        if (children2[i] instanceof Tree) {
-          contextHash2 = (_a3 = children2[i].prop(NodeProp.contextHash)) !== null && _a3 !== void 0 ? _a3 : 0;
-          break;
-        }
       return makeTree(type, children2, positions2, length2, lookAhead2, contextHash2);
     };
   }
@@ -5846,7 +6446,7 @@ var TreeFragment = class {
           let cut = nextF;
           if (pos >= cut.from || nextPos <= cut.to || off2) {
             let fFrom = Math.max(cut.from, pos) - off2, fTo = Math.min(cut.to, nextPos) - off2;
-            cut = fFrom >= fTo ? null : new TreeFragment(fFrom, fTo, cut.tree, cut.offset + off2, cut.openStart || cI > 0, cut.openEnd || !!nextC);
+            cut = fFrom >= fTo ? null : new TreeFragment(fFrom, fTo, cut.tree, cut.offset + off2, cI > 0, !!nextC);
           }
           if (cut)
             result.push(cut);
@@ -7138,8 +7738,6 @@ var SetextHeadingParser = class {
     if (underline < 0)
       return false;
     let underlineMark = elt(Type.HeaderMark, cx.lineStart + line.pos, cx.lineStart + underline);
-    for (let m of line.markers)
-      leaf.marks.push(m);
     cx.nextLine();
     cx.addLeafElement(leaf, elt(next == 61 ? Type.SetextHeading1 : Type.SetextHeading2, leaf.start, cx.prevLineEnd(), [
       ...cx.parser.parseInline(leaf.content, leaf.start),
@@ -7984,7 +8582,7 @@ function parseLinkTitle(text, start, offset) {
   return null;
 }
 function parseLinkLabel(text, start, offset, requireNonWS) {
-  for (let escaped2 = false, pos = start + 1, end = Math.min(text.length, pos + 1e3); pos < end; pos++) {
+  for (let escaped2 = false, pos = start + 1, end = Math.min(text.length, pos + 999); pos < end; pos++) {
     let ch = text.charCodeAt(pos);
     if (escaped2)
       escaped2 = false;
@@ -8192,24 +8790,6 @@ function injectMarks(elements, marks2) {
   }
   return elts;
 }
-function findBlankLine(from, to, input) {
-  for (let pos = to, inBlank = false; pos > from; ) {
-    let start = Math.max(from, pos - 256);
-    let chunk = input.read(start, pos);
-    for (let i = chunk.length - 1; i >= 0; i--) {
-      let ch = chunk.charCodeAt(i);
-      if (ch == 10) {
-        if (inBlank)
-          return start + i;
-        inBlank = true;
-      } else if (!space(ch) && ch != 62) {
-        inBlank = false;
-      }
-    }
-    pos = start;
-  }
-  return from;
-}
 var NotLast = [Type.CodeBlock, Type.ListItem, Type.OrderedList, Type.BulletList];
 var FragmentCursor = class {
   constructor(fragments, input) {
@@ -8232,8 +8812,12 @@ var FragmentCursor = class {
       this.nextFragment();
     if (!this.fragment || this.fragment.from > (pos ? pos - 1 : 0))
       return false;
-    if (this.fragmentEnd < 0)
-      this.fragmentEnd = this.fragment.openEnd ? findBlankLine(this.fragment.from, this.fragment.to, this.input) : this.fragment.to;
+    if (this.fragmentEnd < 0) {
+      let end = this.fragment.to;
+      while (end > 0 && this.input.read(end - 1, end) != "\n")
+        end--;
+      this.fragmentEnd = end ? end - 1 : 0;
+    }
     let c = this.cursor;
     if (!c) {
       c = this.cursor = this.fragment.tree.cursor(IterMode.IncludeAnonymous | IterMode.IgnoreMounts);
@@ -8278,16 +8862,14 @@ var FragmentCursor = class {
         }
         if (cur.type.isAnonymous || cur.type.is("Block")) {
           if (cur.type.isAnonymous || NotLast.indexOf(cur.type.id) < 0) {
-            end = prevEnd = cur.to - off2;
-            blockI = prevI = cx.block.children.length;
+            end = cur.to - off2;
+            blockI = cx.block.children.length;
           } else {
             end = prevEnd;
             blockI = prevI;
-            if (cur.type.id == Type.ListItem) {
-              prevEnd = cur.to - off2;
-              prevI = cx.block.children.length;
-            }
           }
+          prevEnd = cur.to - off2;
+          prevI = cx.block.children.length;
         }
         for (; ; ) {
           if (cur.nextSibling())
@@ -9062,12 +9644,22 @@ function insertHeadingAtListContinuation(text, line, item, indent, template, tar
   const contentIndent = firstBlock && firstBlock.from <= markerLine.to ? text.slice(markerLine.from, firstBlock.from).replace(/[^ \t]/g, " ") : " ".repeat(mark.to - markerLine.from + 1);
   return contentIndent === indent ? null : plan(contentIndent);
 }
-function slashEdit(text, trigger, command, template, action = "insert", cursorOffset = template.length) {
-  var _a2, _b;
+function activeSlashLine(text, trigger) {
   if (text.slice(trigger.from, trigger.to) !== "/" + trigger.query)
     return null;
   const line = lineRange(text, trigger.from);
-  if (trigger.to !== line.to || protectedAt(text, trigger.from + 1))
+  return trigger.to === line.to && !protectedAt(text, trigger.from + 1) ? line : null;
+}
+function slashTextEdit(text, trigger, insert) {
+  if (!insert || !activeSlashLine(text, trigger))
+    return null;
+  const cursor = trigger.from + insert.length;
+  return { from: trigger.from, to: trigger.to, insert, anchor: cursor, head: cursor };
+}
+function slashEdit(text, trigger, command, template, action = "insert", cursorOffset = template.length) {
+  var _a2, _b;
+  const line = activeSlashLine(text, trigger);
+  if (!line)
     return null;
   const target = blockCommands[command];
   const hasContent = slashHasContent(text, trigger);
@@ -9532,15 +10124,15 @@ var SelectionBtns = class {
 };
 
 // src/components/link-input-modal.ts
-var import_obsidian4 = require("obsidian");
+var import_obsidian5 = require("obsidian");
 function validLink(url, bookmark = false) {
   if (!url || /[\s<>()[\]\\\u0000-\u001f]/.test(url))
     return false;
   if (/^(?:javascript|data|vbscript):/i.test(url))
     return false;
-  return bookmark ? /^https?:\/\/[^/]+/i.test(url) : !/^[a-z][\w+.-]*:/i.test(url) || /^(https?|mailto|obsidian):/i.test(url);
+  return bookmark ? !!bookmarkPageUrl(url) : !/^[a-z][\w+.-]*:/i.test(url) || /^(https?|mailto|obsidian):/i.test(url);
 }
-var InsertLinkModal = class extends import_obsidian4.Modal {
+var InsertLinkModal = class extends import_obsidian5.Modal {
   constructor(app, submit, options = {}) {
     super(app);
     this.submit = submit;
@@ -9557,14 +10149,14 @@ var InsertLinkModal = class extends import_obsidian4.Modal {
         return;
       const url = value.trim();
       if (!validLink(url, this.options.bookmark)) {
-        new import_obsidian4.Notice(t("invalidUrl"));
+        new import_obsidian5.Notice(t("invalidUrl"));
         return;
       }
       this.submitted = true;
       this.close();
       this.submit(url);
     };
-    new import_obsidian4.Setting(this.contentEl).setName(t("linkUrl")).addText((input) => {
+    new import_obsidian5.Setting(this.contentEl).setName(t("linkUrl")).addText((input) => {
       input.setValue(value).onChange((v) => value = v);
       input.inputEl.addEventListener("keydown", (e) => {
         if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
@@ -9574,7 +10166,7 @@ var InsertLinkModal = class extends import_obsidian4.Modal {
         }
       });
     });
-    new import_obsidian4.Setting(this.contentEl).addButton((b) => b.setButtonText(t("save")).setCta().onClick(apply));
+    new import_obsidian5.Setting(this.contentEl).addButton((b) => b.setButtonText(t("save")).setCta().onClick(apply));
   }
   onClose() {
     var _a2, _b;
@@ -9626,21 +10218,29 @@ function insertEdit(text, from, to, command, trigger, custom, action = "insert")
   return { from, to, insert, anchor: cursor, head: cursor };
 }
 
+// src/editor/search.ts
+var import_fuzzy = __toESM(require_fuzzy());
+function searchCommands(order, visible, query, custom = []) {
+  const q = query.trim().normalize("NFC").toLowerCase();
+  if (!q)
+    return order.filter((id) => visible.includes(id));
+  const locale = activeLocale();
+  const customNames = new Map(custom.map((command) => [command.id, command.name]));
+  return order.filter((id) => {
+    var _a2;
+    const terms = isCustomCommandId(id) ? [(_a2 = customNames.get(id)) != null ? _a2 : ""] : commandSearchTerms(id, locale);
+    return terms.some((term) => import_fuzzy.default.test(q, term.normalize("NFC")));
+  });
+}
+
 // src/util/util.ts
-var import_obsidian5 = require("obsidian");
-var handleUrlPrefix = (link, url) => {
-  if (/^\/\//.test(url)) {
-    url = link.split(":")[0] + ":" + url;
-  } else if (/^\/[^/]/.test(url)) {
-    url = link.split("?")[0] + url;
-  }
-  return url;
-};
+var import_obsidian6 = require("obsidian");
 var linkParse = async (link) => {
-  var _a2, _b, _c, _d;
+  var _a2, _b, _c, _d, _e, _f;
   const result = { url: link };
+  const page = bookmarkPageUrl(link);
   try {
-    const html = await (0, import_obsidian5.request)(link);
+    const html = await (0, import_obsidian6.request)(link);
     if (html) {
       let titleMatch = html.match(
         /<meta[^>]*title[^>]*content="(.*?)"[^>]*>/
@@ -9659,17 +10259,11 @@ var linkParse = async (link) => {
       if (!imgMatch || imgMatch.length <= 1) {
         imgMatch = html.match(/<img[^>]*src="(.*?)"[^>]*>/);
       }
-      result.coverImg = (_c = imgMatch == null ? void 0 : imgMatch[1]) != null ? _c : "";
-      if (result.coverImg) {
-        result.coverImg = handleUrlPrefix(link, result.coverImg);
-      }
+      result.coverImg = (_d = bookmarkImageUrl((_c = imgMatch == null ? void 0 : imgMatch[1]) != null ? _c : "", page)) != null ? _d : "";
       const logoMatch = html.match(
         /<link[^>]*icon[^>]*href="([^"]*)"[^>]*>/
       );
-      result.logo = (_d = logoMatch == null ? void 0 : logoMatch[1]) != null ? _d : "";
-      if (result.logo) {
-        result.logo = handleUrlPrefix(link, result.logo);
-      }
+      result.logo = (_f = bookmarkImageUrl((_e = logoMatch == null ? void 0 : logoMatch[1]) != null ? _e : "", page)) != null ? _f : "";
     }
     return result;
   } catch (e) {
@@ -9690,10 +10284,8 @@ var EditorController = class {
     const parent = view.dom.ownerDocument.body;
     this.commands = new CommandMenu({
       parent,
-      defaultCmds: settings().cmdsSorting,
-      allCmds: settings().commandOrder,
       onMenu: (id, action) => this.run(id, true, action),
-      entries: (ids) => this.menuEntries(ids)
+      entries: (query) => this.menuEntries(query)
     });
     this.selection = new SelectionBtns(parent, (action, block) => this.selectionAction(action, block), () => {
       this.selectionDismissed = true;
@@ -9709,11 +10301,11 @@ var EditorController = class {
   }
   info() {
     var _a2;
-    const field = (_a2 = import_obsidian6.editorInfoField) != null ? _a2 : import_obsidian6.editorViewField;
+    const field = (_a2 = import_obsidian7.editorInfoField) != null ? _a2 : import_obsidian7.editorViewField;
     return field ? this.view.state.field(field, false) : void 0;
   }
   live() {
-    return !!import_obsidian6.editorLivePreviewField && this.view.state.field(import_obsidian6.editorLivePreviewField, false) === true;
+    return !!import_obsidian7.editorLivePreviewField && this.view.state.field(import_obsidian7.editorLivePreviewField, false) === true;
   }
   text() {
     return this.view.state.doc.toString();
@@ -9722,17 +10314,36 @@ var EditorController = class {
     const r = this.view.scrollDOM.getBoundingClientRect(), w = this.view.dom.ownerDocument.defaultView;
     return new w.DOMRect(Math.max(0, r.left), Math.max(0, r.top), Math.max(0, Math.min(w.innerWidth, r.right) - Math.max(0, r.left)), Math.max(0, Math.min(w.innerHeight, r.bottom) - Math.max(0, r.top)));
   }
-  menuEntries(ids) {
+  menuEntries(query) {
     const trigger = this.trigger;
     if (!trigger)
       return { results: [], insertBelow: false };
+    const { commandOrder, cmdsSorting, customCommands } = this.settings();
+    const ids = searchCommands(commandOrder, cmdsSorting, query, customCommands);
     const text = this.text(), hasContent = slashHasContent(text, trigger);
     const showConversions = hasContent && trigger.query.length > 0;
+    const locale = activeLocale();
+    const custom = new Map(customCommands.map((command) => [command.id, command]));
     const describe = (id, action) => {
       const edit = insertEdit(text, trigger.from, trigger.to, id, trigger, id === "bookmark" ? bookmarkTemplate() : void 0, action);
-      return { id, action, reason: edit ? void 0 : t(action === "convert" ? "unsupportedConversion" : "insertUnsupported") };
+      return {
+        id,
+        name: commandLabel(id, locale),
+        iconName: CMD_CONFIG[id].icon,
+        action,
+        reason: edit ? void 0 : t(action === "convert" ? "unsupportedConversion" : "insertUnsupported")
+      };
     };
-    const results = ids.flatMap((id) => showConversions && blockCommands[id] ? [describe(id, "insert"), describe(id, "convert")] : [describe(id, "insert")]);
+    const results = ids.flatMap((id) => {
+      if (isCustomCommandId(id)) {
+        const command = custom.get(id);
+        if (!command)
+          return [];
+        const reason = slashTextEdit(text, trigger, command.text) ? void 0 : t("insertUnsupported");
+        return [{ id, name: command.name, iconName: "file-text", action: "insert", atCursor: true, reason }];
+      }
+      return showConversions && blockCommands[id] ? [describe(id, "insert"), describe(id, "convert")] : [describe(id, "insert")];
+    });
     return { results, insertBelow: hasContent };
   }
   update(update) {
@@ -9780,8 +10391,6 @@ var EditorController = class {
     this.measure();
   }
   refresh() {
-    this.commands.defaultCmds = this.settings().cmdsSorting;
-    this.commands.allCmds = this.settings().commandOrder;
     if (this.trigger)
       this.commands.search(this.trigger.query);
     if (this.settings().disableSelectionMenu)
@@ -9855,19 +10464,34 @@ var EditorController = class {
     this.view.focus();
   }
   run(id, slash = false, action = "insert") {
+    var _a2, _b;
     if (this.destroyed || this.view.state.readOnly || this.view.state.selection.ranges.length !== 1)
       return;
     const range = this.view.state.selection.main, text = this.text(), trigger = slash ? this.trigger : void 0;
     if (slash && !trigger)
       return;
+    if (isCustomCommandId(id)) {
+      if (!trigger || action !== "insert" || !range.empty || range.head !== trigger.to || this.triggerPath !== ((_b = (_a2 = this.info()) == null ? void 0 : _a2.file) == null ? void 0 : _b.path))
+        return;
+      const command = this.settings().customCommands.find((command2) => command2.id === id);
+      const edit2 = command && slashTextEdit(text, trigger, command.text);
+      if (!edit2) {
+        new import_obsidian7.Notice(t("actionUnsupported"));
+        return;
+      }
+      const cursor = edit2.from + this.view.state.toText(edit2.insert).length;
+      this.close();
+      this.apply({ ...edit2, anchor: cursor, head: cursor });
+      return;
+    }
     if (!trigger && blockAt(text, range.from).reason) {
-      new import_obsidian6.Notice(t("insertUnsupported"));
+      new import_obsidian7.Notice(t("insertUnsupported"));
       return;
     }
     const isBookmark = id === "bookmark" || id === "insert-bookmark";
     const edit = insertEdit(text, range.from, range.to, id, trigger, isBookmark ? bookmarkTemplate() : void 0, action);
     if (!edit) {
-      new import_obsidian6.Notice(t("actionUnsupported"));
+      new import_obsidian7.Notice(t("actionUnsupported"));
       return;
     }
     if (isBookmark) {
@@ -9911,7 +10535,7 @@ var EditorController = class {
     if (edit)
       this.apply(edit);
     else
-      new import_obsidian6.Notice(t("selectionUnsupported"));
+      new import_obsidian7.Notice(t("selectionUnsupported"));
   }
   underline() {
     if (this.view.state.selection.ranges.length !== 1)
@@ -9938,7 +10562,7 @@ var EditorController = class {
       var _a2, _b, _c;
       finish();
       if (!valid()) {
-        new import_obsidian6.Notice(t("linkTargetChanged"));
+        new import_obsidian7.Notice(t("linkTargetChanged"));
         return;
       }
       const start = (_a2 = old == null ? void 0 : old.from) != null ? _a2 : from, end = (_b = old == null ? void 0 : old.to) != null ? _b : to, label = (_c = old == null ? void 0 : old.label) != null ? _c : text.slice(from, to);
@@ -9959,7 +10583,7 @@ var EditorController = class {
       finish();
       const result = await linkParse(url);
       if (!valid()) {
-        new import_obsidian6.Notice(t("bookmarkTargetChanged"));
+        new import_obsidian7.Notice(t("bookmarkTargetChanged"));
         return;
       }
       const fields = Object.entries(result).map(([key, value]) => `${key}:${String(value).replace(/[\r\n`]/g, " ")}`).join("\n");
@@ -10008,7 +10632,7 @@ function createEditorExtension(app, settings, editors) {
 }
 
 // main.ts
-var TypingAsstPlugin = class extends import_obsidian7.Plugin {
+var TypingAsstPlugin = class extends import_obsidian8.Plugin {
   constructor() {
     super(...arguments);
     this.editors = /* @__PURE__ */ new Set();
@@ -10017,7 +10641,13 @@ var TypingAsstPlugin = class extends import_obsidian7.Plugin {
   async loadSettings() {
     var _a2;
     const saved = (_a2 = await this.loadData()) != null ? _a2 : {};
-    this.settings = Object.assign({ nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: import_obsidian7.Platform.isMobile }, saved, normalizeCommandOrder(saved));
+    const customCommands = normalizeCustomCommands(saved.customCommands);
+    this.settings = Object.assign(
+      { nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: import_obsidian8.Platform.isMobile },
+      saved,
+      { customCommands },
+      normalizeCommandOrder(saved, customCommands)
+    );
   }
   saveSettings() {
     this.refreshSettings();
@@ -10039,7 +10669,7 @@ var TypingAsstPlugin = class extends import_obsidian7.Plugin {
     loadCommands.call(this);
     this.registerEditorExtension(createEditorExtension(this.app, () => this.settings, this.editors));
     this.registerMarkdownCodeBlockProcessor(CODE_LAN, (source, el) => {
-      el.appendChild(generateBookMark(source));
+      el.appendChild(generateBookMark(source, el.ownerDocument));
     });
     this.refreshSettings();
   }
