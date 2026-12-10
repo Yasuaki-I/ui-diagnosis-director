@@ -436,14 +436,6 @@ var CMD_CONFIG = {
     cmd: "typing-assistant:insert-table"
   }
 };
-var config2Arr = (conf) => {
-  const arr = [];
-  for (const key in conf) {
-    arr.push({ cmd: key, title: conf[key].title });
-  }
-  return arr;
-};
-var CMD_CONFIG_ARR = config2Arr(CMD_CONFIG);
 var CODE_LAN = "link-bookmark";
 
 // src/command-order.ts
@@ -475,9 +467,9 @@ function normalizeCommandOrder(settings, custom = []) {
 function isCustomCommandId(id) {
   return /^custom:[a-z0-9-]+$/i.test(id);
 }
-function newCustomCommandId() {
+function newCustomCommandId(ownerWindow) {
   var _a2, _b, _c;
-  return `custom:${(_c = (_b = (_a2 = globalThis.crypto) == null ? void 0 : _a2.randomUUID) == null ? void 0 : _b.call(_a2)) != null ? _c : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2)}`;
+  return `custom:${(_c = (_b = (_a2 = ownerWindow == null ? void 0 : ownerWindow.crypto) == null ? void 0 : _a2.randomUUID) == null ? void 0 : _b.call(_a2)) != null ? _c : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2)}`;
 }
 function normalizeCustomCommands(value) {
   if (!Array.isArray(value))
@@ -4156,7 +4148,7 @@ function hostLanguage() {
   if (typeof import_obsidian2.getLanguage === "function")
     return (0, import_obsidian2.getLanguage)() || "";
   try {
-    return ((_a2 = globalThis.localStorage) == null ? void 0 : _a2.getItem("language")) || "";
+    return typeof window === "undefined" ? "" : ((_a2 = window.localStorage) == null ? void 0 : _a2.getItem("language")) || "";
   } catch (e) {
     return "";
   }
@@ -4441,40 +4433,99 @@ var ExampleSettingTab = class extends import_obsidian4.PluginSettingTab {
   display() {
     this.showPreferences(false);
   }
-  createPage() {
+  getSettingDefinitions() {
+    const Page = import_obsidian4.SettingPage;
+    if (typeof Page !== "function")
+      return [];
+    const showCommands = (container, navigation) => this.showCommands(container, navigation);
+    const hideCommands = () => this.hide();
+    return [
+      { type: "group", heading: t("editorPreferences"), items: this.preferenceDefinitions() },
+      {
+        type: "page",
+        name: t("commandsMenu"),
+        displayValue: () => visibilitySummary(this.plugin.settings),
+        page: () => new class extends Page {
+          display() {
+            const back = this.titlebarEl.querySelector(".setting-page-back-button");
+            showCommands(this.containerEl, { back: back ? () => back.click() : void 0 });
+          }
+          hide() {
+            hideCommands();
+          }
+        }()
+      },
+      {
+        type: "group",
+        heading: t("projectCommunity"),
+        items: [{
+          name: "",
+          searchable: false,
+          render: (setting) => {
+            this.renderSupportLinks(setting.controlEl);
+          }
+        }]
+      }
+    ];
+  }
+  preferenceDefinitions() {
+    const preferences = [
+      { key: "nonEmptyLineDisabled", name: "blankLineOnly", desc: "blankLineOnlyDescription" },
+      { key: "showPlaceholder", name: "typingPlaceholder", desc: "typingPlaceholderDescription" },
+      { key: "disableSelectionMenu", name: "selectionOptions", desc: "selectionOptionsDescription", inverted: true }
+    ];
+    return preferences.map(({ key, name: name2, desc, inverted = false }) => ({
+      name: t(name2),
+      desc: t(desc),
+      render: (setting) => {
+        const { settings } = this.plugin;
+        setting.addToggle((toggle) => toggle.setValue(settings[key] !== inverted).onChange((value) => {
+          settings[key] = value !== inverted;
+          this.persist();
+        }));
+      }
+    }));
+  }
+  persist() {
+    void this.plugin.saveSettings().catch((error) => console.error("Typing Assistant could not save its settings.", error));
+  }
+  heading(parent, name2, level) {
+    const setting = new import_obsidian4.Setting(parent).setName(name2).setHeading();
+    setting.settingEl.classList.add(level === 2 ? "ta-settings-title" : "ta-settings-section");
+    setting.nameEl.setAttribute("role", "heading");
+    setting.nameEl.setAttribute("aria-level", String(level));
+    return setting.nameEl;
+  }
+  createPage(container = this.containerEl) {
     this.hide();
-    this.containerEl.empty();
-    return this.containerEl.createDiv({ cls: "ta-settings" });
+    container.empty();
+    return container.createDiv({ cls: "ta-settings" });
   }
   showPreferences(restoreFocus) {
     const page = this.createPage();
     const header = page.createDiv({ cls: "ta-settings-header" });
-    header.createEl("h2", { text: "Typing Assistant" });
-    page.createEl("h3", { text: t("editorPreferences") });
+    this.heading(header, "Typing Assistant", 2);
+    this.heading(page, t("editorPreferences"), 3);
     const basic = page.createDiv({ cls: "ta-settings-basic" });
     const { settings } = this.plugin;
-    new import_obsidian4.Setting(basic).setName(t("blankLineOnly")).setDesc(t("blankLineOnlyDescription")).addToggle((toggle) => toggle.setValue(settings.nonEmptyLineDisabled).onChange((value) => {
-      settings.nonEmptyLineDisabled = value;
-      return this.plugin.saveSettings();
-    }));
-    new import_obsidian4.Setting(basic).setName(t("typingPlaceholder")).setDesc(t("typingPlaceholderDescription")).addToggle((toggle) => toggle.setValue(settings.showPlaceholder).onChange((value) => {
-      settings.showPlaceholder = value;
-      return this.plugin.saveSettings();
-    }));
-    new import_obsidian4.Setting(basic).setName(t("selectionOptions")).setDesc(t("selectionOptionsDescription")).addToggle((toggle) => toggle.setValue(!settings.disableSelectionMenu).onChange((value) => {
-      settings.disableSelectionMenu = !value;
-      return this.plugin.saveSettings();
-    }));
+    for (const definition of this.preferenceDefinitions()) {
+      definition.render(new import_obsidian4.Setting(basic).setName(definition.name).setDesc(definition.desc));
+    }
     const manage = page.createEl("button", { cls: "ta-settings-manage", attr: { type: "button" } });
     icon(manage.createSpan({ cls: "ta-settings-menu-icon" }), "list-ordered");
     const label = manage.createSpan();
     label.createEl("strong", { text: t("commandsMenu") });
     label.createSpan({ cls: "ta-settings-count", text: visibilitySummary(settings) });
     icon(manage.createSpan({ cls: "ta-settings-chevron" }), "chevron-right", "\u203A");
-    manage.onclick = () => this.showCommands();
+    manage.onclick = () => this.showCommands(this.containerEl, { back: () => this.showPreferences(true), showBackButton: true });
     const support = page.createEl("footer", { cls: "ta-settings-support" });
-    support.createEl("h3", { text: t("projectCommunity") });
-    const links = support.createDiv({ cls: "ta-settings-support-links" });
+    this.heading(support, t("projectCommunity"), 3);
+    this.renderSupportLinks(support);
+    if (restoreFocus)
+      manage.focus();
+  }
+  renderSupportLinks(parent) {
+    const links = parent.createDiv({ cls: "ta-settings-support-links" });
     const feedback = links.createEl("a", { href: repositoryUrl + "/issues", attr: { target: "_blank", rel: "noopener noreferrer" } });
     icon(feedback.createSpan(), "message-square", "\u{1F4AC}");
     feedback.createSpan({ text: t("shareFeedback") });
@@ -4483,18 +4534,25 @@ var ExampleSettingTab = class extends import_obsidian4.PluginSettingTab {
     icon(star.createSpan(), "star", "\u2606");
     star.createSpan({ text: t("starOnGitHub") });
     icon(star.createSpan(), "external-link", "\u2197");
-    if (restoreFocus)
-      manage.focus();
   }
-  showCommands(focus) {
+  showCommands(container, navigation, focus) {
     var _a2;
-    const page = this.createPage();
-    const back = page.createEl("button", { cls: "ta-settings-back", attr: { type: "button" } });
-    icon(back.createSpan(), "chevron-left", "\u2039");
-    back.createSpan({ text: t("backToSettings") });
-    back.onclick = () => this.showPreferences(true);
+    const page = this.createPage(container);
+    const { back: goBack, showBackButton } = navigation;
+    if (showBackButton && goBack) {
+      const back = page.createEl("button", { cls: "ta-settings-back", attr: { type: "button" } });
+      icon(back.createSpan(), "chevron-left", "\u2039");
+      back.createSpan({ text: t("backToSettings") });
+      back.onclick = goBack;
+    }
     const header = page.createDiv({ cls: "ta-settings-header" });
-    const title = header.createEl("h2", { text: t("commandsMenu"), attr: { tabindex: "-1" } });
+    const title = showBackButton ? this.heading(header, t("commandsMenu"), 2) : void 0;
+    if (title)
+      title.tabIndex = -1;
+    const reopen = (target2) => {
+      if (page.isConnected && container.contains(page))
+        this.showCommands(container, navigation, target2);
+    };
     const count2 = header.createSpan({ cls: "ta-settings-count", attr: { "aria-live": "polite" } });
     const controls = page.createDiv({ cls: "ta-command-controls" });
     const search = controls.createEl("input", {
@@ -4502,7 +4560,7 @@ var ExampleSettingTab = class extends import_obsidian4.PluginSettingTab {
       attr: { type: "search", placeholder: t("findCommand"), "aria-label": t("findCommand") }
     });
     const add = controls.createEl("button", { cls: "ta-add-custom-command", text: t("addCustomCommand"), attr: { type: "button" } });
-    add.onclick = () => this.openCustomCommand(page);
+    add.onclick = () => this.openCustomCommand(page, reopen);
     const hint = page.createEl("p", { cls: "ta-settings-hint" });
     const list = page.createDiv({ cls: "ta-command-settings-list", attr: { role: "list", "aria-label": t("commandsMenu") } });
     const empty = page.createEl("p", { cls: "ta-settings-empty", text: t("noCommandMatches"), attr: { role: "status" } });
@@ -4521,7 +4579,14 @@ var ExampleSettingTab = class extends import_obsidian4.PluginSettingTab {
           matches2++;
         up.disabled = !!query || row === list.firstElementChild;
         down.disabled = !!query || row === list.lastElementChild;
-        toggle.setDisabled(visible.size <= MIN_VISIBLE_COMMANDS && visible.has(cmd));
+        const disabled = visible.size <= MIN_VISIBLE_COMMANDS && visible.has(cmd);
+        if (typeof toggle.setDisabled === "function")
+          toggle.setDisabled(disabled);
+        else {
+          toggle.disabled = disabled;
+          toggle.toggleEl.setAttribute("aria-disabled", String(disabled));
+          toggle.toggleEl.classList.toggle("is-disabled", disabled);
+        }
         row.classList.toggle("is-hidden-command", !visible.has(cmd));
       }
       (_a3 = this.sortable) == null ? void 0 : _a3.option("disabled", !!query);
@@ -4535,7 +4600,7 @@ var ExampleSettingTab = class extends import_obsidian4.PluginSettingTab {
       const commandOrder = Array.from(list.children, (row) => row.dataset.cmd);
       Object.assign(settings, normalizeCommandOrder({ commandOrder, cmdsSorting: [...visible] }, settings.customCommands));
       update();
-      return this.plugin.saveSettings();
+      this.persist();
     };
     for (const cmd of settings.commandOrder) {
       const builtIn = isCustomCommandId(cmd) ? void 0 : cmd;
@@ -4553,46 +4618,42 @@ var ExampleSettingTab = class extends import_obsidian4.PluginSettingTab {
         const label = t("editCustomCommand", { command: name2 });
         edit = actions.createEl("button", {
           cls: "ta-edit-custom-command",
-          attr: { type: "button", title: label, "aria-label": label }
+          attr: { type: "button", "aria-label": label }
         });
         icon(edit.createSpan(), "pencil", "\u270E");
-        edit.onclick = () => this.openCustomCommand(page, command);
+        edit.onclick = () => this.openCustomCommand(page, reopen, command);
         const deleteLabel = t("deleteNamedCustomCommand", { command: name2 });
         const remove = actions.createEl("button", {
           cls: "ta-delete-custom-command",
-          attr: { type: "button", title: deleteLabel, "aria-label": deleteLabel }
+          attr: { type: "button", "aria-label": deleteLabel }
         });
         icon(remove.createSpan(), "trash-2", "\xD7");
-        remove.onclick = () => new DeleteCustomCommandModal(this.app, name2, () => this.saveCustomCommand(command.id), () => {
-          if (this.containerEl.contains(page))
-            this.showCommands("add");
-        }).open();
+        remove.onclick = () => new DeleteCustomCommandModal(this.app, name2, () => this.saveCustomCommand(command.id), () => reopen("add")).open();
       }
       const moves = row.createDiv({ cls: "ta-command-moves" });
       const moveButton = (direction) => {
         const upwards = direction === "up";
         const label = t(upwards ? "moveUp" : "moveDown", { command: name2 });
-        const button = moves.createEl("button", { attr: { type: "button", title: label, "aria-label": label } });
+        const button = moves.createEl("button", { attr: { type: "button", "aria-label": label } });
         icon(button.createSpan(), "arrow-" + direction, upwards ? "\u2191" : "\u2193");
-        button.onclick = async () => {
+        button.onclick = () => {
           var _a3;
           const neighbor = upwards ? row.previousElementSibling : row.nextElementSibling;
           if (!neighbor || button.disabled)
             return;
           list.insertBefore(row, upwards ? neighbor : neighbor.nextElementSibling);
-          const saved = save2();
+          save2();
           const controls2 = rows.get(cmd);
           const opposite = upwards ? controls2.down : controls2.up;
           (button.disabled ? opposite : button).focus();
           (_a3 = row.scrollIntoView) == null ? void 0 : _a3.call(row, { block: "nearest" });
-          await saved;
         };
         return button;
       };
       const up = moveButton("up");
       const down = moveButton("down");
       const toggle = new import_obsidian4.ToggleComponent(row);
-      toggle.setTooltip(t("showInInitialMenu")).setValue(visible.has(cmd)).onChange((value) => {
+      toggle.setValue(visible.has(cmd)).onChange((value) => {
         if (!value && visible.has(cmd) && visible.size <= MIN_VISIBLE_COMMANDS) {
           toggle.setValue(true);
           return;
@@ -4601,7 +4662,7 @@ var ExampleSettingTab = class extends import_obsidian4.PluginSettingTab {
           visible.add(cmd);
         else
           visible.delete(cmd);
-        return save2();
+        save2();
       });
       toggle.toggleEl.setAttribute("aria-label", name2 + " \xB7 " + t("showInInitialMenu"));
       const terms = builtIn ? commandSearchTerms(builtIn, locale) : [name2];
@@ -4615,6 +4676,8 @@ var ExampleSettingTab = class extends import_obsidian4.PluginSettingTab {
     page.addEventListener("keydown", (event) => {
       if (event.key !== "Escape" || event.isComposing || event.keyCode === 229)
         return;
+      if (!search.value && !goBack)
+        return;
       event.preventDefault();
       event.stopPropagation();
       if (search.value) {
@@ -4622,20 +4685,17 @@ var ExampleSettingTab = class extends import_obsidian4.PluginSettingTab {
         update();
         search.focus();
       } else {
-        this.showPreferences(true);
+        goBack == null ? void 0 : goBack();
       }
     });
     update();
     const target = focus === "add" ? add : focus && ((_a2 = rows.get(focus)) == null ? void 0 : _a2.edit);
-    (target || title).focus();
+    (target || title || search).focus();
   }
-  openCustomCommand(page, command) {
+  openCustomCommand(page, reopen, command) {
     var _a2;
-    const id = (_a2 = command == null ? void 0 : command.id) != null ? _a2 : newCustomCommandId();
-    new CustomCommandModal(this.app, command, (draft) => this.saveCustomCommand(id, draft), () => {
-      if (this.containerEl.contains(page))
-        this.showCommands(id);
-    }).open();
+    const id = (_a2 = command == null ? void 0 : command.id) != null ? _a2 : newCustomCommandId(page.ownerDocument.defaultView);
+    new CustomCommandModal(this.app, command, (draft) => this.saveCustomCommand(id, draft), () => reopen(id)).open();
   }
   async saveCustomCommand(id, draft) {
     const { settings } = this.plugin;
@@ -4697,7 +4757,7 @@ function bookmarkImageUrl(value, page) {
     return url;
   return (_a2 = webUrl(url, page)) == null ? void 0 : _a2.href;
 }
-function generateBookMark(content2, document2) {
+function generateBookMark(content2, parent) {
   var _a2, _b, _c;
   const fields = /* @__PURE__ */ new Map();
   for (const line of content2.split(/\r?\n/)) {
@@ -4705,15 +4765,14 @@ function generateBookMark(content2, document2) {
     if (separator > 0)
       fields.set(line.slice(0, separator).trim(), line.slice(separator + 1));
   }
-  const card = document2.createElement("div");
-  card.className = "ta-bookmark";
+  const card = parent.createDiv({ cls: "ta-bookmark" });
   const url = (_a2 = fields.get("url")) != null ? _a2 : "";
   const page = bookmarkPageUrl(url);
   if (page) {
     card.classList.add("is-clickable");
     card.onclick = () => {
       var _a3;
-      return (_a3 = document2.defaultView) == null ? void 0 : _a3.open(page.href, "_blank", "noopener,noreferrer");
+      return (_a3 = card.ownerDocument.defaultView) == null ? void 0 : _a3.open(page.href, "_blank", "noopener,noreferrer");
     };
   }
   const body = card.createDiv({ cls: "ta-bookmark-content" });
@@ -9271,7 +9330,7 @@ var blockTypes = [
   "numberList",
   "todo"
 ];
-var convertibleNode = /^(Paragraph|Task|ATXHeading[1-6]|SetextHeading[12])$/;
+var textBlockNode = /^(Paragraph|Task|ATXHeading[1-6]|SetextHeading[12])$/;
 var listNode = /^(BulletList|OrderedList)$/;
 function conversionSource(text, from, to, syntax) {
   var _a2, _b, _c, _d, _e, _f;
@@ -9280,7 +9339,7 @@ function conversionSource(text, from, to, syntax) {
   const nodes = ancestors(text, probe < line.to ? probe + 1 : probe, syntax);
   if (nodes.some((node2) => node2.name === "HorizontalRule"))
     return { reason: "thematicBreak" };
-  const node = (_a2 = nodes.find((n) => convertibleNode.test(n.name))) != null ? _a2 : nodes.find((n) => {
+  const node = (_a2 = nodes.find((n) => textBlockNode.test(n.name))) != null ? _a2 : nodes.find((n) => {
     var _a3;
     return n.name === "ListItem" && ((_a3 = n.firstChild) == null ? void 0 : _a3.name) === "ListMark" && !n.firstChild.nextSibling;
   });
@@ -9524,7 +9583,7 @@ function convertBlock(text, from, to, target) {
 }
 function slashContinuesPath(before) {
   var _a2, _b;
-  const token = (_b = (_a2 = /[^\s<>()\[\]{}"'`，。！？；：、]+$/.exec(before)) == null ? void 0 : _a2[0]) != null ? _b : "";
+  const token = (_b = (_a2 = /[^\s<>()[\]{}"'`，。！？；：、]+$/.exec(before)) == null ? void 0 : _a2[0]) != null ? _b : "";
   return /[\\/]/.test(token) || /^(?:\.{1,2}|~|[a-z]:|(?:https?|ftp|file|obsidian):|(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?)$/i.test(token);
 }
 function slashTrigger(text, cursor, onlyEmpty) {
@@ -9601,7 +9660,7 @@ function listMarker(text) {
 function preservesFollowingNumbers(text, item, marker) {
   const list = item == null ? void 0 : item.parent;
   const next = item == null ? void 0 : item.nextSibling;
-  if ((list == null ? void 0 : list.name) !== "OrderedList" || !next || marker === listMarker(lineRange(text, item.from).text))
+  if (!item || (list == null ? void 0 : list.name) !== "OrderedList" || !next || marker === listMarker(lineRange(text, item.from).text))
     return true;
   const number2 = (node) => {
     var _a2;
@@ -9719,11 +9778,33 @@ function slashEdit(text, trigger, command, template, action = "insert", cursorOf
 }
 var nodeNames = { bold: "StrongEmphasis", italic: "Emphasis", strike: "Strikethrough", code: "InlineCode" };
 var marks = { bold: "**", italic: "*", strike: "~~", code: "`", highlight: "==" };
+function inlineContainer(text, from, to) {
+  if (from < 0 || from >= to || to > text.length || /[\r\n]/.test(text.slice(from, to)))
+    return null;
+  const syntax = tree(text);
+  if (protectedAt(text, from, false, syntax) || /^\s*(?:\$\$|%%)/.test(lineRange(text, from).text))
+    return null;
+  let node = syntax.resolveInner(from, 1);
+  while (node && !textBlockNode.test(node.name))
+    node = node.parent;
+  if (!node || from < node.from || to > node.to)
+    return null;
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (parent.name === "Blockquote" || parent.name === "Table")
+      return null;
+  }
+  const first = node.firstChild, last = node.lastChild;
+  if ((first == null ? void 0 : first.from) === node.from && /^(HeaderMark|TaskMarker)$/.test(first.name) && from < first.to)
+    return null;
+  if ((last == null ? void 0 : last.name) === "HeaderMark" && last.from > node.from && to > last.from)
+    return null;
+  return node;
+}
 function wrapperContextSafe(text, from, to) {
   if (from < 0 || to > text.length || from >= to || text.slice(from, to).includes("\n"))
     return false;
   const clean = text.slice(0, from) + "x" + text.slice(to);
-  if (protectedAt(clean, from, false) || blockAt(clean, from).reason)
+  if (!inlineContainer(clean, from, from + 1))
     return false;
   const line = lineRange(clean, from);
   if (/\[\[|\]\]|%%/.test(line.text))
@@ -9806,9 +9887,7 @@ function formatState(text, from, to, format) {
   return ranges.some((r) => r.start < to && r.end > from) ? "mixed" : "off";
 }
 function inlineSafe(text, from, to) {
-  if (from === to || /\\/.test(text.slice(from, to)) || text[from - 1] === "\\" || text.slice(from, to).includes("\n") || protectedAt(text, from) || protectedAt(text, Math.max(from, to - 1)))
-    return false;
-  if (blockAt(text, from).reason || lineRange(text, from).to < to)
+  if (!inlineContainer(text, from, to) || /\\/.test(text.slice(from, to)) || text[from - 1] === "\\" || protectedAt(text, from) || protectedAt(text, to - 1))
     return false;
   let safe = true;
   tree(text).iterate({ from, to, enter(n) {
@@ -9824,10 +9903,22 @@ function inlineSafe(text, from, to) {
 }
 function validInlineEdit(text, edit, added) {
   const updated = text.slice(0, edit.from) + edit.insert + text.slice(edit.to);
-  const before = blockAt(text, edit.from), after = blockAt(updated, edit.from);
-  if (after.reason || before.type !== after.type)
+  const end = edit.from + edit.insert.length;
+  let before = inlineContainer(text, edit.from, edit.to), after = inlineContainer(updated, edit.from, end);
+  if (!before || !after)
     return null;
-  if (added && !spans(updated, added, edit.from, edit.from + edit.insert.length).some((r) => r.start === edit.from && r.end === edit.from + edit.insert.length))
+  const delta = end - edit.to;
+  for (; before && after; before = before.parent, after = after.parent) {
+    if (before.name !== after.name || before.from !== after.from || before.to + delta !== after.to)
+      return null;
+  }
+  if (before || after)
+    return null;
+  if (added === "link") {
+    const link = markdownLink(updated, edit.anchor, edit.head);
+    if ((link == null ? void 0 : link.from) !== edit.from || link.to !== end)
+      return null;
+  } else if (added && !spans(updated, added, edit.from, end).some((r) => r.start === edit.from && r.end === end))
     return null;
   return edit;
 }
@@ -9837,8 +9928,6 @@ function toggleFormat(text, from, to, format) {
     return toggleUnderline(text, from, to);
   if (format === "math")
     return toggleInlineMath(text, from, to);
-  if (blockAt(text, from).reason)
-    return null;
   const exactCode = spans(text, "code").find((r) => r.from === from && r.to === to || r.start === from && r.end === to);
   if (format === "code" && exactCode)
     return validInlineEdit(text, { from: exactCode.start, to: exactCode.end, insert: text.slice(exactCode.from, exactCode.to), anchor: exactCode.start, head: exactCode.start + exactCode.to - exactCode.from });
@@ -9877,11 +9966,27 @@ function markdownLink(text, from, to) {
   tree(text).iterate({ enter(n) {
     if (n.name !== "Link" || n.from > from || n.to < to)
       return;
-    const raw = text.slice(n.from, n.to), m = /^\[([^\[\]\n]+)\]\(([^\s()]+)\)$/.exec(raw);
+    const raw = text.slice(n.from, n.to), m = /^\[([^[\]\n]+)\]\(([^\s()]+)\)$/.exec(raw);
     if (m)
       result = { from: n.from, to: n.to, label: m[1], url: m[2] };
   } });
   return result;
+}
+function selectionLink(text, from, to) {
+  const existing = markdownLink(text, from, to);
+  if (existing)
+    return existing;
+  const label = text.slice(from, to);
+  if (!inlineSafe(text, from, to) || /[[\]\\]/.test(label))
+    return null;
+  const target = { from, to, label };
+  return editSelectionLink(text, target, "#") ? target : null;
+}
+function editSelectionLink(text, target, url) {
+  const { from, to, label } = target;
+  const insert = `[${label}](${url})`;
+  const edit = { from, to, insert, anchor: from + 1, head: from + 1 + label.length };
+  return target.url === void 0 ? validInlineEdit(text, edit, "link") : edit;
 }
 function toggleUnderline(text, from, to) {
   const selected = text.slice(from, to);
@@ -9939,6 +10044,8 @@ var SelectionBtns = class {
     this.action = action;
     this.close = close;
     this.layout = layout;
+    var _a2;
+    this.hostWindow = (_a2 = parent.ownerDocument.defaultView) != null ? _a2 : window;
     this.menu = parent.createDiv({ cls: "ta-panel ta-selection", attr: { role: "toolbar", "aria-label": t("selectionToolbar") } });
     this.submenu = parent.createDiv({ cls: "ta-panel ta-block-options", attr: { id: `ta-block-menu-${++menuId}`, role: "menu", "aria-label": t("convertBlockType") } });
     this.submenu.addEventListener("pointerenter", () => this.cancelSubmenuClose());
@@ -9948,7 +10055,7 @@ var SelectionBtns = class {
       panel.addEventListener("focusout", onBlur);
     }
     this.menu.addEventListener("keydown", (e) => {
-      var _a2;
+      var _a3;
       if (e.key === "Escape") {
         e.preventDefault();
         if (!this.dismissSubmenu())
@@ -9964,7 +10071,7 @@ var SelectionBtns = class {
         return;
       const buttons = Array.from(this.menu.querySelectorAll("button:not(:disabled)"));
       const index2 = buttons.indexOf(this.menu.ownerDocument.activeElement);
-      (_a2 = buttons[(index2 + (e.key === "ArrowLeft" ? -1 : 1) + buttons.length) % buttons.length]) == null ? void 0 : _a2.focus();
+      (_a3 = buttons[(index2 + (e.key === "ArrowLeft" ? -1 : 1) + buttons.length) % buttons.length]) == null ? void 0 : _a3.focus();
       e.preventDefault();
     });
     this.submenu.addEventListener("keydown", (e) => {
@@ -9999,7 +10106,7 @@ var SelectionBtns = class {
     this.submenu.empty();
     const typeButton = this.typeButton = this.menu.createEl("button", { cls: "ta-block-button", attr: {
       type: "button",
-      "aria-label": t("convertBlockType"),
+      "aria-label": (_a2 = model.reason) != null ? _a2 : t("convertBlockType"),
       "aria-haspopup": "menu",
       "aria-controls": this.submenu.id,
       "aria-expanded": "false"
@@ -10008,7 +10115,6 @@ var SelectionBtns = class {
     typeButton.createSpan({ cls: "ta-block-label", text: model.reason ? t("unsupportedBlockType") : blockLabel(model.blockType) });
     icon(typeButton.createSpan({ cls: "ta-icon ta-chevron" }), "chevron-right", "\u203A");
     typeButton.disabled = !!model.reason;
-    typeButton.title = (_a2 = model.reason) != null ? _a2 : t("convertBlockType");
     const explanation = this.menu.createDiv({ cls: "ta-selection-hint", text: (_b = model.reason) != null ? _b : "" });
     explanation.hidden = !model.reason;
     typeButton.addEventListener("click", (e) => this.openSubmenu(e.detail === 0));
@@ -10020,15 +10126,15 @@ var SelectionBtns = class {
     for (const type of blockTypes) {
       const current = type === model.blockType;
       const label = blockLabel(type);
+      const enabled = model.targets.includes(type);
       const button = this.submenu.createEl("button", { cls: "ta-block-option", attr: {
         type: "button",
         role: "menuitemradio",
         tabindex: "-1",
-        "aria-label": label,
+        "aria-label": enabled ? label : `${label} \xB7 ${t("unsupportedConversion")}`,
         "aria-checked": String(current)
       } });
-      button.disabled = !model.targets.includes(type);
-      button.title = button.disabled ? t("unsupportedConversion") : label;
+      button.disabled = !enabled;
       icon(button.createSpan({ cls: "ta-icon" }), type, type.startsWith("heading") ? `H${type.slice(-1)}` : "T");
       button.createSpan({ cls: "ta-block-label", text: label });
       if (current)
@@ -10048,9 +10154,9 @@ var SelectionBtns = class {
       for (const a of actions) {
         const label = t(a.id);
         const value = a.id === "link" ? model.link : model.formats[a.id];
-        const button = row.createEl("button", { cls: "ta-format-button", attr: { type: "button", "aria-label": label, "aria-pressed": value.state === "mixed" ? "mixed" : String(value.state === "on") } });
+        const tooltip = !value.enabled ? t("disabledFormat", { format: label }) : value.state === "mixed" ? t("mixedFormat", { format: label }) : label;
+        const button = row.createEl("button", { cls: "ta-format-button", attr: { type: "button", "aria-label": tooltip, "aria-pressed": value.state === "mixed" ? "mixed" : String(value.state === "on") } });
         button.disabled = !value.enabled;
-        button.title = !value.enabled ? t("disabledFormat", { format: label }) : value.state === "mixed" ? t("mixedFormat", { format: label }) : label;
         icon(button.createSpan({ cls: "ta-icon" }), a.icon, label.slice(0, 1));
         button.addEventListener("click", () => this.action(a.id, false));
       }
@@ -10081,14 +10187,14 @@ var SelectionBtns = class {
     if (event.pointerType === "touch" || this.submenu.hidden)
       return;
     this.cancelSubmenuClose();
-    this.submenuCloseTimer = setTimeout(() => {
+    this.submenuCloseTimer = this.hostWindow.setTimeout(() => {
       this.submenuCloseTimer = void 0;
       if (!this.submenu.contains(this.submenu.ownerDocument.activeElement))
         this.dismissSubmenu();
     }, SUBMENU_CLOSE_DELAY_MS);
   }
   cancelSubmenuClose() {
-    clearTimeout(this.submenuCloseTimer);
+    this.hostWindow.clearTimeout(this.submenuCloseTimer);
     this.submenuCloseTimer = void 0;
   }
   dismissSubmenu(focus = false) {
@@ -10096,6 +10202,7 @@ var SelectionBtns = class {
     this.cancelSubmenuClose();
     const wasOpen = !this.submenu.hidden;
     this.submenu.hidden = true;
+    delete this.menu.dataset.submenuSide;
     (_a2 = this.typeButton) == null ? void 0 : _a2.setAttribute("aria-expanded", "false");
     if (wasOpen && focus)
       (_b = this.typeButton) == null ? void 0 : _b.focus({ preventScroll: true });
@@ -10103,8 +10210,10 @@ var SelectionBtns = class {
   }
   place(rect, viewport) {
     placePanel(this.menu, rect, viewport, true);
-    if (!this.submenu.hidden)
+    if (!this.submenu.hidden) {
       placeBlockMenu(this.submenu, this.menu.getBoundingClientRect(), viewport);
+      this.menu.dataset.submenuSide = this.submenu.dataset.side;
+    }
   }
   contains(node) {
     return this.menu.contains(node) || this.submenu.contains(node);
@@ -10126,7 +10235,7 @@ var SelectionBtns = class {
 // src/components/link-input-modal.ts
 var import_obsidian5 = require("obsidian");
 function validLink(url, bookmark = false) {
-  if (!url || /[\s<>()[\]\\\u0000-\u001f]/.test(url))
+  if (!url || /[\s<>()[\]\\]/.test(url) || Array.from(url).some((char) => char.charCodeAt(0) < 32))
     return false;
   if (/^(?:javascript|data|vbscript):/i.test(url))
     return false;
@@ -10142,6 +10251,7 @@ var InsertLinkModal = class extends import_obsidian5.Modal {
   onOpen() {
     var _a2;
     let value = (_a2 = this.options.initial) != null ? _a2 : "";
+    this.modalEl.classList.add("ta-link-dialog");
     this.contentEl.classList.add("ta-link-content");
     this.contentEl.createEl("h2", { text: t(this.options.bookmark ? "addBookmark" : this.options.initial ? "editLink" : "addLink") });
     const apply = () => {
@@ -10170,6 +10280,7 @@ var InsertLinkModal = class extends import_obsidian5.Modal {
   }
   onClose() {
     var _a2, _b;
+    this.modalEl.classList.remove("ta-link-dialog");
     this.contentEl.empty();
     if (!this.submitted)
       (_b = (_a2 = this.options).onCancel) == null ? void 0 : _b.call(_a2);
@@ -10273,6 +10384,16 @@ var linkParse = async (link) => {
 };
 
 // src/editor/controller.ts
+var emptyLineMark = import_view.Decoration.line({ class: "ta-empty-line" });
+function markEmptyLines(view) {
+  const positions = /* @__PURE__ */ new Set();
+  for (const range of view.state.selection.ranges) {
+    const line = view.state.doc.lineAt(range.head);
+    if (line.length === 0)
+      positions.add(line.from);
+  }
+  return import_view.Decoration.set([...positions].map((from) => emptyLineMark.range(from)), true);
+}
 var EditorController = class {
   constructor(view, app, settings) {
     this.view = view;
@@ -10298,6 +10419,7 @@ var EditorController = class {
         this.close();
     };
     view.dom.ownerDocument.addEventListener("pointerdown", this.pointerDown);
+    this.refreshEmptyLineHint();
   }
   info() {
     var _a2;
@@ -10391,10 +10513,16 @@ var EditorController = class {
     this.measure();
   }
   refresh() {
+    this.refreshEmptyLineHint();
     if (this.trigger)
       this.commands.search(this.trigger.query);
     if (this.settings().disableSelectionMenu)
       this.selection.hide();
+  }
+  refreshEmptyLineHint() {
+    const { scrollDOM } = this.view;
+    scrollDOM.classList.toggle("ta-show-empty-hint", this.settings().showPlaceholder);
+    scrollDOM.style.setProperty("--ta-empty-line-hint", JSON.stringify(t("emptyLineHint")));
   }
   reposition() {
     this.measure();
@@ -10507,12 +10635,13 @@ var EditorController = class {
     const formats = {};
     for (const f of ["bold", "italic", "strike", "code", "highlight", "underline", "math"])
       formats[f] = { state: formatState(text, from, to, f), enabled: !!toggleFormat(text, from, to, f) };
+    const link = selectionLink(text, from, to);
     return {
       blockType: conversion.type,
       reason: conversion.reason && t(conversion.reason),
       targets: conversion.targets,
       formats,
-      link: { state: markdownLink(text, from, to) ? "on" : "off", enabled: !!markdownLink(text, from, to) || inlineSafe(text, from, to) && !/[\[\]\\]/.test(text.slice(from, to)) }
+      link: { state: (link == null ? void 0 : link.url) !== void 0 ? "on" : "off", enabled: !!link }
     };
   }
   snapshot() {
@@ -10549,9 +10678,11 @@ var EditorController = class {
     this.selectionAction(target, true);
   }
   link() {
-    const { from, to } = this.view.state.selection.main, text = this.text(), old = markdownLink(text, from, to), valid = this.snapshot();
-    if (!old && (!inlineSafe(text, from, to) || /[\[\]\\]/.test(text.slice(from, to))))
+    const { from, to } = this.view.state.selection.main, text = this.text();
+    const target = selectionLink(text, from, to);
+    if (!target)
       return;
+    const valid = this.snapshot();
     this.close();
     const finish = () => {
       this.modal = void 0;
@@ -10559,16 +10690,17 @@ var EditorController = class {
         this.view.focus();
     };
     this.modal = new InsertLinkModal(this.app, (url) => {
-      var _a2, _b, _c;
       finish();
       if (!valid()) {
         new import_obsidian7.Notice(t("linkTargetChanged"));
         return;
       }
-      const start = (_a2 = old == null ? void 0 : old.from) != null ? _a2 : from, end = (_b = old == null ? void 0 : old.to) != null ? _b : to, label = (_c = old == null ? void 0 : old.label) != null ? _c : text.slice(from, to);
-      const insert = `[${label}](${url})`;
-      this.apply({ from: start, to: end, insert, anchor: start + 1, head: start + 1 + label.length });
-    }, { initial: old == null ? void 0 : old.url, onCancel: finish });
+      const edit = editSelectionLink(text, target, url);
+      if (edit)
+        this.apply(edit);
+      else
+        new import_obsidian7.Notice(t("selectionUnsupported"));
+    }, { initial: target.url, onCancel: finish });
     this.modal.open();
   }
   bookmark(trigger) {
@@ -10579,17 +10711,22 @@ var EditorController = class {
       if (!this.destroyed)
         this.view.focus();
     };
-    this.modal = new InsertLinkModal(this.app, async (url) => {
+    this.modal = new InsertLinkModal(this.app, (url) => {
       finish();
-      const result = await linkParse(url);
-      if (!valid()) {
-        new import_obsidian7.Notice(t("bookmarkTargetChanged"));
-        return;
-      }
-      const fields = Object.entries(result).map(([key, value]) => `${key}:${String(value).replace(/[\r\n`]/g, " ")}`).join("\n");
-      const edit = insertEdit(text, from, to, "bookmark", trigger, bookmarkTemplate(fields));
-      if (edit)
-        this.apply(edit);
+      void linkParse(url).then((result) => {
+        if (!valid()) {
+          new import_obsidian7.Notice(t("bookmarkTargetChanged"));
+          return;
+        }
+        const fields = Object.entries(result).map(([key, value]) => `${key}:${String(value).replace(/[\r\n`]/g, " ")}`).join("\n");
+        const edit = insertEdit(text, from, to, "bookmark", trigger, bookmarkTemplate(fields));
+        if (edit)
+          this.apply(edit);
+      }).catch((error) => {
+        console.error("Typing Assistant could not insert the bookmark.", error);
+        if (!this.destroyed)
+          new import_obsidian7.Notice(t("actionUnsupported"));
+      });
     }, { bookmark: true, onCancel: finish });
     this.modal.open();
   }
@@ -10600,6 +10737,8 @@ var EditorController = class {
     this.destroyed = true;
     this.view.dom.ownerDocument.defaultView.cancelAnimationFrame(this.frame);
     this.view.dom.ownerDocument.removeEventListener("pointerdown", this.pointerDown);
+    this.view.scrollDOM.classList.remove("ta-show-empty-hint");
+    this.view.scrollDOM.style.removeProperty("--ta-empty-line-hint");
     (_a2 = this.modal) == null ? void 0 : _a2.close();
     this.commands.remove();
     this.selection.remove();
@@ -10608,17 +10747,20 @@ var EditorController = class {
 function createEditorExtension(app, settings, editors) {
   return import_state.Prec.highest(import_view.ViewPlugin.fromClass(class {
     constructor(view) {
+      this.emptyLines = markEmptyLines(view);
       this.controller = new EditorController(view, app, settings);
       editors.add(this.controller);
     }
     update(update) {
+      if (update.docChanged || update.selectionSet)
+        this.emptyLines = markEmptyLines(update.view);
       this.controller.update(update);
     }
     destroy() {
       editors.delete(this.controller);
       this.controller.destroy();
     }
-  }, { eventHandlers: {
+  }, { decorations: (plugin) => plugin.emptyLines, eventHandlers: {
     keydown(event) {
       return this.controller.key(event);
     },
@@ -10658,8 +10800,6 @@ var TypingAsstPlugin = class extends import_obsidian8.Plugin {
     return write;
   }
   refreshSettings() {
-    document.documentElement.style.setProperty("--show-empty-prompt", this.settings.showPlaceholder ? "block" : "none");
-    document.documentElement.style.setProperty("--ta-empty-line-hint", JSON.stringify(t("emptyLineHint")));
     for (const editor of this.editors)
       editor.refresh();
   }
@@ -10669,7 +10809,7 @@ var TypingAsstPlugin = class extends import_obsidian8.Plugin {
     loadCommands.call(this);
     this.registerEditorExtension(createEditorExtension(this.app, () => this.settings, this.editors));
     this.registerMarkdownCodeBlockProcessor(CODE_LAN, (source, el) => {
-      el.appendChild(generateBookMark(source, el.ownerDocument));
+      generateBookMark(source, el);
     });
     this.refreshSettings();
   }
@@ -10733,8 +10873,6 @@ var TypingAsstPlugin = class extends import_obsidian8.Plugin {
     for (const editor of this.editors)
       editor.destroy();
     this.editors.clear();
-    document.documentElement.style.removeProperty("--show-empty-prompt");
-    document.documentElement.style.removeProperty("--ta-empty-line-hint");
   }
 };
 /*!
