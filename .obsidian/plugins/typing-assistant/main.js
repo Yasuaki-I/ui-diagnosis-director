@@ -7748,6 +7748,12 @@ function slashTextEdit(text, trigger, insert) {
   const cursor = trigger.from + insert.length;
   return { from: trigger.from, to: trigger.to, insert, anchor: cursor, head: cursor };
 }
+function tableSpacing(text, from, to) {
+  const start = lineRange(text, from).from, end = lineRange(text, to).to;
+  const prefix = text.slice(start, from).trim() ? "\n\n" : start && lineRange(text, start - 1).text.trim() ? "\n" : "";
+  const suffix = text.slice(to, end).trim() ? "\n\n" : end < text.length && lineRange(text, end + 1).text.trim() ? "\n" : "";
+  return { prefix, suffix };
+}
 function slashEdit(text, trigger, command, template, action = "insert", cursorOffset = template.length) {
   var _a2, _b;
   const line = activeSlashLine(text, trigger);
@@ -7803,6 +7809,10 @@ function slashEdit(text, trigger, command, template, action = "insert", cursorOf
     const cursor = start + offset;
     return { from, to, insert: prefix + indentedTemplate + following, anchor: cursor, head: cursor };
   };
+  if (command === "insert-table") {
+    const { prefix, suffix } = tableSpacing(text, itemTail ? to : from, to);
+    return plan(prefix, suffix);
+  }
   const compact = (_a2 = plan(before, "")) != null ? _a2 : after ? plan(before, after) : null;
   if (compact || !hasContent && block.from >= line.from)
     return compact;
@@ -8350,8 +8360,10 @@ function insertEdit(text, from, to, command, trigger, custom, action = "insert")
   if (trigger)
     return slashEdit(text, trigger, command, template, action, offset);
   const line = lineRange(text, from);
-  const prefix = text.slice(line.from, from).trim() ? "\n" : "";
-  const suffix = text.slice(to, line.to).trim() ? "\n" : "";
+  const { prefix, suffix } = command === "insert-table" ? tableSpacing(text, from, to) : {
+    prefix: text.slice(line.from, from).trim() ? "\n" : "",
+    suffix: text.slice(to, line.to).trim() ? "\n" : ""
+  };
   const insert = prefix + template + suffix;
   const cursor = from + prefix.length + offset;
   return { from, to, insert, anchor: cursor, head: cursor };
@@ -8461,7 +8473,10 @@ var EditorController = class {
     return this.view.state.doc.toString();
   }
   bounds() {
-    const r = this.view.scrollDOM.getBoundingClientRect(), w = this.view.dom.ownerDocument.defaultView;
+    var _a2;
+    const { dom, scrollDOM } = this.view;
+    const noteScroller = (_a2 = dom.closest("td, th")) == null ? void 0 : _a2.closest(".cm-scroller");
+    const r = (noteScroller != null ? noteScroller : scrollDOM).getBoundingClientRect(), w = dom.ownerDocument.defaultView;
     return new w.DOMRect(Math.max(0, r.left), Math.max(0, r.top), Math.max(0, Math.min(w.innerWidth, r.right) - Math.max(0, r.left)), Math.max(0, Math.min(w.innerHeight, r.bottom) - Math.max(0, r.top)));
   }
   menuEntries(query) {
