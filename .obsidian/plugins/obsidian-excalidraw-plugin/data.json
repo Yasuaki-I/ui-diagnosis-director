@@ -293,6 +293,7 @@
   "compatibilityMode": false,
   "compress": true,
   "copyFrameLinkByName": false,
+  "copyImageReference": {},
   "copyLinkToElemenetAnchorTo100": false,
   "cropFolder": "",
   "cropPrefix": "cropped_",
