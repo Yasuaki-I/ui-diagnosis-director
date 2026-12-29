@@ -1,4 +1,4 @@
-/*! smart-connections-obsidian v4.7.2 | (c) 2026 🌴 Brian (Brian Petro) */
+/*! smart-connections-obsidian v4.7.4 | (c) 2026 🌴 Brian (Brian Petro) */
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -33,10 +33,10 @@ __export(main_exports, {
   default: () => SmartConnectionsPlugin
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian63 = __toESM(require("obsidian"), 1);
+var import_obsidian67 = __toESM(require("obsidian"), 1);
 
 // node_modules/obsidian-smart-env/smart_env.js
-var import_obsidian50 = require("obsidian");
+var import_obsidian52 = require("obsidian");
 
 // node_modules/obsidian-smart-env/node_modules/smart-events/adapters/_adapter.js
 var WILDCARD_KEY = "*";
@@ -199,7 +199,7 @@ var SmartEvents = class _SmartEvents {
 };
 
 // node_modules/obsidian-smart-env/node_modules/smart-settings/smart_settings.js
-var SmartSettings = class {
+var SmartSettings = class _SmartSettings {
   /**
    * Creates an instance of SmartEnvSettings.
    * @param {Object} main - The main object to contain the instance (smart_settings) and getter (settings)
@@ -213,6 +213,38 @@ var SmartSettings = class {
     this._saved = false;
     this.save_timeout = null;
     this.save_delay_ms = typeof opts.save_delay_ms === "number" ? opts.save_delay_ms : 1e3;
+  }
+  /**
+   * Fill missing settings without sharing mutable defaults. An existing list,
+   * including an empty one, is a complete user setting.
+   */
+  static apply_defaults(settings, defaults) {
+    for (const [key, value] of Object.entries(defaults || {})) {
+      if (!Object.hasOwn(settings, key)) settings[key] = snapshot_value(value);
+      else if (is_record(value) && is_record(settings[key])) {
+        _SmartSettings.apply_defaults(settings[key], value);
+      }
+    }
+    return settings;
+  }
+  /**
+   * Apply defaults to the backing object without observing initialization as an edit.
+   * @param {Object} defaults
+   * @param {string} [group_key] Initialize a collection group on its first read.
+   */
+  apply_defaults(defaults, group_key) {
+    const target = group_key === void 0 ? this._settings : this._settings[group_key] ||= {};
+    _SmartSettings.apply_defaults(target, defaults);
+  }
+  /**
+   * Normalize one group synchronously during initialization without scheduling an edit.
+   * @param {string} group_key
+   * @param {(group: Object) => void} initialize
+   */
+  init_group(group_key, initialize) {
+    const group = this._settings[group_key];
+    if (!is_observable(group) || Array.isArray(group)) this._settings[group_key] = {};
+    initialize(this._settings[group_key]);
   }
   static async create(main, opts = {}) {
     const smart_settings = new this(main, opts);
@@ -310,7 +342,7 @@ function observe_object(obj, on_change) {
       const property_path = [...path, property];
       const previous_snapshot = snapshot_value(target2[property]);
       const next_snapshot = snapshot_value(value);
-      target2[property] = wrap_value(value, property_path);
+      target2[property] = proxy_targets.get(value) ?? value;
       if (has_changed(previous_snapshot, next_snapshot)) {
         on_change({
           type: "set",
@@ -385,29 +417,11 @@ function serialize_value(value) {
     return `object:${String(value)}`;
   }
 }
+function is_record(value) {
+  return is_observable(value) && Object.getPrototypeOf(value) === Object.prototype;
+}
 function is_observable(value) {
   return typeof value === "object" && value !== null;
-}
-
-// node_modules/obsidian-smart-env/node_modules/smart-utils/deep_merge.js
-function deep_merge(target = {}, source = {}) {
-  for (const key in source) {
-    if (!Object.prototype.hasOwnProperty.call(source, key)) continue;
-    if (is_plain_object(source[key]) && is_plain_object(target[key])) {
-      deep_merge(target[key], source[key]);
-    } else {
-      target[key] = source[key];
-    }
-  }
-  return target;
-}
-function is_plain_object(o) {
-  return o && typeof o === "object" && !Array.isArray(o);
-}
-
-// node_modules/obsidian-smart-env/node_modules/smart-utils/camel_case_to_snake_case.js
-function camel_case_to_snake_case(str = "") {
-  return str.replace(/([A-Z])/g, (m) => `_${m.toLowerCase()}`).replace(/^_/, "").replace(/2$/, "");
 }
 
 // node_modules/obsidian-smart-env/node_modules/smart-sources/utils/exclusions.js
@@ -418,12 +432,29 @@ function normalize_exclusion_list(exclusions = []) {
   )];
 }
 
+// node_modules/obsidian-smart-env/node_modules/smart-utils/camel_case_to_snake_case.js
+function camel_case_to_snake_case(str = "") {
+  return str.replace(/([A-Z])/g, (m) => `_${m.toLowerCase()}`).replace(/^_/, "").replace(/2$/, "");
+}
+
 // node_modules/obsidian-smart-env/node_modules/smart-environment/utils/normalize_opts.js
+function is_legacy_component_collection(key, definition) {
+  return camel_case_to_snake_case(key) === "smart_components" || definition?.collection_key === "smart_components" || definition?.class?.collection_key === "smart_components";
+}
 function normalize_opts(opts) {
   if (!opts.collections) opts.collections = {};
   if (!opts.modules) opts.modules = {};
   if (!opts.items) opts.items = {};
+  for (const [key, entry] of Object.entries(opts.components || {})) {
+    if (typeof entry !== "function") continue;
+    opts.components[key] = { ...entry, render: entry };
+    if (entry.version !== void 0) opts.components[key].version = entry.version;
+  }
   Object.entries(opts.collections).forEach(([key, val]) => {
+    if (is_legacy_component_collection(key, val)) {
+      delete opts.collections[key];
+      return;
+    }
     if (typeof val === "function") {
       opts.collections[key] = { class: val };
     }
@@ -455,12 +486,14 @@ function normalize_opts(opts) {
       delete opts.modules[key];
     }
   });
-  if (!opts.items) opts.items = {};
+  for (const key of Object.keys(opts.items)) {
+    if (camel_case_to_snake_case(key) === "smart_component") delete opts.items[key];
+  }
   return opts;
 }
 
 // node_modules/obsidian-smart-env/node_modules/smart-environment/utils/deep_clone_config.js
-function is_plain_object2(value) {
+function is_plain_object(value) {
   if (!value || typeof value !== "object") return false;
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
@@ -469,7 +502,7 @@ function deep_clone_config(input) {
   if (Array.isArray(input)) {
     return input.map((item) => deep_clone_config(item));
   }
-  if (is_plain_object2(input)) {
+  if (is_plain_object(input)) {
     const output = {};
     for (const [k, v] of Object.entries(input)) {
       output[k] = deep_clone_config(v);
@@ -479,7 +512,7 @@ function deep_clone_config(input) {
   return input;
 }
 
-// node_modules/obsidian-smart-env/node_modules/smart-environment/utils/compare_versions.js
+// node_modules/obsidian-smart-env/node_modules/smart-utils/compare_versions.js
 function compare_versions(new_value, cur_value) {
   const a = normalize_version_value(new_value);
   const b = normalize_version_value(cur_value);
@@ -490,7 +523,9 @@ function compare_versions(new_value, cur_value) {
     if (av > bv) return 1;
     if (av < bv) return -1;
   }
-  if (a.type === b.type) return 0;
+  if (a.type === b.type) {
+    return a.type === "number" ? new_value > cur_value ? 1 : new_value < cur_value ? -1 : 0 : 0;
+  }
   if (a.type === "semver" && b.type !== "semver") return 1;
   if (b.type === "semver" && a.type !== "semver") return -1;
   if (a.type === "number" && b.type === "none") {
@@ -509,9 +544,14 @@ function normalize_version_value(value) {
     if (!Number.isFinite(value)) {
       return { type: "none", parts: [0, 0, 0] };
     }
-    const major = Math.floor(value);
-    const minor = Math.floor((value - major) * 10);
-    return { type: "number", parts: [major, minor, 0] };
+    if (value < 0) return { type: "number", parts: [value, 0, 0] };
+    const [coefficient, exponent = "0"] = String(value).split("e");
+    const [whole, fraction = ""] = coefficient.split(".");
+    const digits = whole + fraction;
+    const point = whole.length + Number(exponent);
+    const trailing = point <= 0 ? "0".repeat(-point) + digits : digits.slice(point);
+    const minor = trailing ? Number(`${trailing[0]}.${trailing.slice(1)}`) : 0;
+    return { type: "number", parts: [Math.floor(value), minor, 0] };
   }
   if (typeof value === "string") {
     const trimmed = value.trim();
@@ -537,7 +577,7 @@ function normalize_version_value(value) {
 }
 
 // node_modules/obsidian-smart-env/node_modules/smart-environment/utils/is_plain_object.js
-function is_plain_object3(o) {
+function is_plain_object2(o) {
   if (o === null) return false;
   if (typeof o !== "object") return false;
   if (Array.isArray(o)) return false;
@@ -548,7 +588,7 @@ function is_plain_object3(o) {
 
 // node_modules/obsidian-smart-env/node_modules/smart-environment/utils/deep_merge_no_overwrite.js
 function deep_merge_no_overwrite(target, source, path = []) {
-  if (!is_plain_object3(target) || !is_plain_object3(source)) {
+  if (!is_plain_object2(target) || !is_plain_object2(source)) {
     return target;
   }
   if (path.includes(source)) {
@@ -578,8 +618,8 @@ function deep_merge_no_overwrite(target, source, path = []) {
           target[key].push(item);
         }
       }
-    } else if (is_plain_object3(val)) {
-      if (!is_plain_object3(target[key])) {
+    } else if (is_plain_object2(val)) {
+      if (!is_plain_object2(target[key])) {
         target[key] = {};
       }
       deep_merge_no_overwrite(target[key], val, [...path]);
@@ -643,7 +683,7 @@ function merge_env_config(target, incoming) {
           if (typeof comp_def === "function") {
             const comp_version = get_config_record_version(comp_def);
             target[key][comp_key] = {
-              class: comp_def,
+              ...key === "components" ? { ...comp_def, render: comp_def } : { class: comp_def },
               ...comp_version !== void 0 ? { version: comp_version } : {}
             };
             set_config_record_env_version(target[key][comp_key], NEW_VER);
@@ -706,7 +746,7 @@ function merge_env_config(target, incoming) {
   return target;
 }
 function merge_action_record_no_overwrite(target, source, is_action_entry = true) {
-  if (!is_plain_object3(target) || !is_plain_object3(source)) {
+  if (!is_plain_object2(target) || !is_plain_object2(source)) {
     return target;
   }
   for (const [key, value] of Object.entries(source)) {
@@ -715,7 +755,7 @@ function merge_action_record_no_overwrite(target, source, is_action_entry = true
       continue;
     }
     if (is_action_entry && ATOMIC_ACTION_FIELDS.has(key)) continue;
-    if (is_plain_object3(target[key]) && is_plain_object3(value)) {
+    if (is_plain_object2(target[key]) && is_plain_object2(value)) {
       merge_action_record_no_overwrite(target[key], value, false);
     }
   }
@@ -734,16 +774,16 @@ function compare_config_record_versions(new_record_version, cur_record_version, 
   if (record_cmp !== 0) return record_cmp;
   return compare_versions(new_env_version, cur_env_version);
 }
-function set_config_record_version(record, version4) {
-  if (version4 === void 0) return;
+function set_config_record_version(record, version9) {
+  if (version9 === void 0) return;
   if (!record || typeof record !== "object" && typeof record !== "function") return;
-  record.version = version4;
+  record.version = version9;
 }
-function set_config_record_env_version(record, version4) {
-  if (version4 === void 0) return;
+function set_config_record_env_version(record, version9) {
+  if (version9 === void 0) return;
   if (!record || typeof record !== "object" && typeof record !== "function") return;
   Object.defineProperty(record, CONFIG_RECORD_ENV_VERSION_KEY, {
-    value: version4,
+    value: version9,
     enumerable: false,
     configurable: true,
     writable: true
@@ -788,119 +828,43 @@ var package_default = {
 };
 
 // node_modules/obsidian-smart-env/node_modules/smart-environment/smart_env.js
-var ROOT_SCOPE = typeof globalThis !== "undefined" ? globalThis : Function("return this")();
 var SmartEnv = class {
   static version = package_default.version;
   scope_name = "smart_env";
-  static global_ref = ROOT_SCOPE;
-  global_ref = this.constructor.global_ref;
-  constructor(opts = {}) {
+  constructor() {
     this.state = "init";
-    this._components = {};
+    this.smart_components = { render_component: this.render_component.bind(this) };
     this.collections = {};
-    this.load_timeout = null;
     this._load_promise = null;
-    this._collections_version_signature = null;
-    this._events = SmartEvents.create(this, build_events_opts(this.config?.modules?.smart_events));
-    if (opts.primary_main_key) this.primary_main_key = opts.primary_main_key;
   }
-  /**
-   * Builds or returns the cached configuration object.
-   * The cache is invalidated automatically whenever the "version signature"
-   * of any collection class changes (controlled by its static `version`).
-   *
-   * @returns {Object} the merged, up-to-date environment config
-   */
+  /** SmartEvents.create installs the event bus on this instance on first use. */
+  get events() {
+    return SmartEvents.create(this, build_events_opts(this.config.modules?.smart_events));
+  }
+  /** Publish only after a complete build. A failed read can be retried. */
   get config() {
-    const signature = this.compute_collections_version_signature();
-    if (this._config && signature === this._collections_version_signature) {
-      return this._config;
+    while (!this._config?.revision) {
+      const snapshot = this._config = {};
+      snapshot.value = this.build_config();
+      snapshot.revision = Symbol();
     }
-    this._collections_version_signature = signature;
-    this._config = {};
-    const sorted_configs = Object.entries(this.smart_env_configs).sort(([a_key], [b_key]) => {
-      if (!this.primary_main_key) return 0;
-      if (a_key === this.primary_main_key) return -1;
-      if (b_key === this.primary_main_key) return 1;
-      return 0;
-    });
-    for (const [key, rec] of sorted_configs) {
-      if (!rec?.main) {
-        console.warn(`SmartEnv: '${key}' unloaded, skipping`);
-        delete this.smart_env_configs[key];
-        continue;
-      }
-      if (!rec?.opts) {
-        console.warn(`SmartEnv: '${key}' opts missing, skipping`);
-        continue;
-      }
-      merge_env_config(
-        this._config,
-        deep_clone_config(normalize_opts(rec.opts))
-      );
-    }
-    return this._config;
+    return this._config.value;
   }
-  /**
-   * Produces a deterministic string representing the current versions of every
-   * collection class across all mains. When any collection ships a higher
-   * `static version`, the signature changes - automatically invalidating the
-   * cached `config`.
-   *
-   * @returns {string} pipe-delimited version signature
-   */
-  compute_collections_version_signature() {
-    const list = [];
-    for (const rec of Object.values(this.smart_env_configs)) {
-      const { opts } = rec || {};
-      if (!opts) continue;
-      for (const [collection_key, def] of Object.entries(opts.collections || {})) {
-        const cls = def?.class;
-        const v = typeof cls?.version === "number" ? cls.version : 0;
-        list.push(`${collection_key}:${v}`);
-      }
-    }
-    return list.sort().join("|");
+  /** Standalone environments use the active main's configuration only. */
+  build_config() {
+    if (!this._env_config) return {};
+    const opts = deep_clone_config(this._env_config);
+    opts.version = this.constructor.version;
+    return merge_env_config({}, normalize_opts(opts));
   }
-  // ========================================================================
-  // -- GLOBAL HELPERS / STATIC API                                         --
-  // ========================================================================
-  get env_start_wait_time() {
-    if (typeof this.config.env_start_wait_time === "number") return this.config.env_start_wait_time;
-    return 5e3;
+  /** A scope can check its snapshot without reading or retaining the config. */
+  get config_revision() {
+    return this._config?.revision;
   }
-  static get global_env() {
-    return this.global_ref.smart_env;
-  }
-  static set global_env(env) {
-    this.global_ref.smart_env = env;
-  }
-  static get mains() {
-    return Object.keys(this.global_ref.smart_env_configs || {});
-  }
-  get mains() {
-    return Object.keys(this.global_ref.smart_env_configs || {});
-  }
-  static get should_reload() {
-    if (!this.global_env) return true;
-    if (this.global_env.state === "loaded" || is_global_env_locked(this.global_ref)) return false;
-    if (typeof this.global_env?.constructor?.version === "undefined") return true;
-    if (compare_versions(this.version, this.global_env.constructor?.version) > 0) {
-      console.warn(
-        "SmartEnv: Reloading environment because of version mismatch",
-        `${this.version} > ${this.global_env.constructor.version}`
-      );
-      return true;
-    }
-    return false;
-  }
-  static get smart_env_configs() {
-    if (!this.global_ref.smart_env_configs) this.global_ref.smart_env_configs = {};
-    return this.global_ref.smart_env_configs;
-  }
-  get smart_env_configs() {
-    if (!this.global_ref.smart_env_configs) this.global_ref.smart_env_configs = {};
-    return this.global_ref.smart_env_configs;
+  /** Call after editing configuration inputs or class versions in place. */
+  invalidate_config() {
+    this._config = null;
+    this._smart_view = null;
   }
   /**
    * Serializes all collection data in the environment into a plain object.
@@ -912,191 +876,97 @@ var SmartEnv = class {
     );
   }
   /**
-   * Waits for either a specific main to be registered in the environment,
-   * or (if `opts.main` is not specified) waits for environment collections to load.
-   * @param {{main?: string, loaded?: boolean}} [opts]
-   * @returns {Promise<SmartEnv>} Resolves with the environment instance
-   */
-  static wait_for(opts = {}) {
-    return new Promise((resolve) => {
-      if (opts.main) {
-        const interval = setInterval(() => {
-          if (this.global_env && this.global_env[opts.main]) {
-            clearInterval(interval);
-            resolve(this.global_env);
-          }
-        }, 1e3);
-      } else {
-        const interval = setInterval(() => {
-          if (this.global_env && this.global_env.state === "loaded") {
-            clearInterval(interval);
-            resolve(this.global_env);
-          }
-        }, 100);
-      }
-    });
-  }
-  /**
-   * Creates or updates a SmartEnv instance.
-   * - If a global environment exists and is an older version or lacks 'init_main', it is replaced.
-   * @param {Object} main - The main object to be added to the SmartEnv instance.
-   * @param {Object} [env_config] - Options for configuring the SmartEnv instance.
-   * @returns {SmartEnv} The SmartEnv instance.
-   * @throws {TypeError} If an invalid main object is provided.
-   * @throws {Error} If there's an error creating or updating the SmartEnv instance.
+   * Bind an application to a fresh environment. Call load() to start I/O.
+   * @param {Object} main
+   * @param {Object} env_config
+   * @returns {Promise<SmartEnv>}
    */
   static async create(main, env_config) {
-    if (!main || typeof main !== "object") {
-      throw new TypeError("SmartEnv: Invalid main object provided");
-    }
+    if (!main || typeof main !== "object") throw new TypeError("SmartEnv: Invalid main object provided");
     if (!env_config) throw new Error("SmartEnv.create: 'env_config' parameter is required.");
-    env_config.version = this.version;
-    const existing_env = this.global_env;
-    this.add_main(main, env_config);
-    if (existing_env && (existing_env.state === "loaded" || is_global_env_locked(this.global_ref))) {
-      return existing_env;
-    }
-    if (this.should_reload) {
-      const opts = {};
-      const reload_env = this.global_env;
-      if (reload_env && reload_env.state !== "loaded" && !is_global_env_locked(this.global_ref) && compare_versions(this.version, reload_env.constructor?.version || 0) > 0) {
-        reload_env.state = "superceded";
-        opts.primary_main_key = camel_case_to_snake_case(main.constructor.name);
+    const env = new this();
+    env._main = main;
+    env._env_config = env_config;
+    env.create_env_getter(main);
+    return env;
+  }
+  /** Standalone scopes stay attached to the instance that created them. */
+  create_env_getter(scope) {
+    Object.defineProperty(scope, "env", { configurable: true, get: () => this });
+  }
+  /** All callers share the full load, including asynchronous after_load work. */
+  load() {
+    if (this._load_promise) return this._load_promise;
+    if (this.state !== "init") return Promise.reject(new Error("Cannot load an inactive environment."));
+    this.state = "loading";
+    this._load_promise = Promise.resolve().then(async () => {
+      try {
+        if (this.state === "loading") await this.run_load();
+        if (this.state === "loading") await this.after_load();
+        if (this.state === "loading") await this.publish_loaded();
+        return this;
+      } catch (error) {
+        if (this.state !== "loading" && this.state !== "loaded") return this;
+        this.state = "load_error";
+        throw error;
       }
-      if (this.global_env?.load_timeout) clearTimeout(this.global_env.load_timeout);
-      this.global_env = new this(opts);
-      const g = this.global_ref;
-      if (!g.all_envs) g.all_envs = [];
-      g.all_envs.push(this.global_env);
-    }
-    clearTimeout(this.global_env.load_timeout);
-    this.global_env.load_timeout = setTimeout(async () => {
-      await this.global_env.load();
-      this.global_env.load_timeout = null;
-    }, this.global_env.env_start_wait_time);
-    return this.global_env;
+    });
+    return this._load_promise;
   }
-  static add_main(main, env_config = null) {
-    if (this.global_env) {
-      this.global_env._config = null;
-      this.global_env._collections_version_signature = null;
-    }
-    const main_key = camel_case_to_snake_case(main.constructor.name);
-    this.smart_env_configs[main_key] = { main, opts: env_config };
-    this.create_env_getter(main);
-  }
-  /**
-   * Creates a dynamic environment getter on any instance object.
-   * The returned 'env' property will yield the global `smart_env`.
-   * @param {Object} instance_to_receive_getter
-   */
-  static create_env_getter(instance_to_receive_getter) {
-    Object.defineProperty(instance_to_receive_getter, "env", {
-      configurable: true,
-      get: () => this.global_env
+  /** Share settings and collection construction without loading collection data. */
+  init() {
+    return this._init_promise ??= Promise.resolve().then(async () => {
+      await this.prepare_data_dir();
+      if (this.state !== "init" && this.state !== "loading") return;
+      if (!this.settings) await SmartSettings.create(this);
+      const config = this.config;
+      apply_defaults(this, config.default_settings);
+      if (this.state === "init" || this.state === "loading") await this.init_collections(config);
+    }).catch((error) => {
+      this._init_promise = null;
+      throw error;
     });
   }
-  create_env_getter(instance_to_receive_getter) {
-    this.constructor.create_env_getter(instance_to_receive_getter);
-  }
-  async load() {
-    if (this._load_promise) return this._load_promise;
-    if (this.state === "superceded") {
-      throw new Error("This environment instance has been superceded by a newer version and cannot be loaded.");
-    }
-    this.state = "loading";
-    this._load_promise = this.run_load();
-    try {
-      await this._load_promise;
-      if (this.state === "superceded") return this;
-      await this.after_load();
-      if (this.state === "superceded") return this;
-      this.state = "loaded";
-      const _instance = this;
-      Object.defineProperty(this.global_ref, "smart_env", {
-        get() {
-          return _instance;
-        },
-        set(incoming_env) {
-          _instance.handle_env_load_attempt_after_loaded(incoming_env);
-        },
-        configurable: false
-      });
-      return this;
-    } catch (e) {
-      if (this.state === "superceded") {
-        console.warn("SmartEnv load aborted because this environment was superceded by a newer version.");
-        return this;
-      }
-      console.error("Error loading SmartEnv:", e);
-      this.state = "load_error";
-    } finally {
-    }
-  }
-  /**
-   * Handle load attempts after load
-   */
-  handle_env_load_attempt_after_loaded(incoming_env) {
-    console.warn("Received attempt to load another SmartEnv after one has already loaded", incoming_env);
-    console.warn(new Error("Stacktrace of SmartEnv load attempt after environment is already loaded"));
+  /** Standalone source collections use this inventory during initialization. */
+  prepare_data_dir() {
+    return this.fs.load_files();
   }
   async run_load() {
-    await this.fs.load_files();
-    if (!this.settings) await SmartSettings.create(this);
-    if (this.config.default_settings) {
-      deep_merge_no_overwrite(this.settings, this.config.default_settings);
-    }
-    this.smart_settings.save();
-    await this.init_collections();
-    for (const [main_key, { main }] of Object.entries(this.smart_env_configs)) {
-      this[main_key] = main;
-    }
+    await this.init();
+    if (this.state !== "loading") return;
     await this.ready_to_load_collections();
     await this.load_collections();
     return this;
   }
-  /**
-   * Must call before calling `load()`. If it returns false, the load process is aborted.
-   * @returns {Promise<void>}
-   */
-  async before_load() {
-    return true;
-  }
-  /**
-   * Called automatically after `load()` completes. Override to perform any actions that require a fully loaded environment (e.g. registering source watchers, workspace events, etc).
-   * Completes before state is set to 'loaded', so any async operations here will delay the environment becoming available.
-   *
-   * @returns {Promise<void>}
-   */
+  /** Required initialization that must complete before the environment is ready. */
   async after_load() {
+  }
+  /** Publish readiness only after all required work succeeds. */
+  publish_loaded() {
+    this.state = "loaded";
   }
   /**
    * Initializes collection classes if they have an 'init' function.
    * @param {Object} [config=this.config]
    */
-  async init_collections(config = this.config) {
+  async init_collections(config) {
+    if (!config) {
+      config = this.config;
+      apply_defaults(this, config.default_settings);
+    }
     for (const key of Object.keys(config.collections || {})) {
       const collection_config = config.collections[key] || {};
+      if (is_legacy_component_collection(key, collection_config)) continue;
       const _class = collection_config.class;
-      if (_class?.default_settings) {
-        deep_merge_no_overwrite(
-          this.settings,
-          {
-            [key]: _class.default_settings
-          }
-        );
-      }
-      if (!_class || typeof _class.init !== "function") continue;
       const existing_collection = this[key];
-      if (existing_collection) {
-        const should_replace_collection = existing_collection.constructor !== _class || get_version_number(_class) > get_version_number(existing_collection.constructor);
-        if (should_replace_collection) {
-          existing_collection.unload?.();
-          this[key] = null;
-          this.collections[key] = null;
-        } else if (this.collections[key]) {
-          continue;
-        }
+      if (this.collections[key] && existing_collection?.constructor === _class) continue;
+      const defaults = _class?.default_settings;
+      if (defaults) apply_defaults(this, { [key]: defaults });
+      if (!_class || typeof _class.init !== "function") continue;
+      if (existing_collection && existing_collection.constructor !== _class) {
+        existing_collection.unload?.();
+        this[key] = null;
+        this.collections[key] = null;
       }
       await _class.init(this, { ...collection_config });
       this.collections[key] = "init";
@@ -1104,16 +974,15 @@ var SmartEnv = class {
   }
   /**
    * Hook/Override this method to wait for any conditions before loading collections.
-   * @param {Object} main
    */
   async ready_to_load_collections() {
   }
   /**
    * Loads any available collections, processing their load queues.
-   * @param {Object} [collections=this.collections] - Key-value map of collection instances.
+   * @param {Object} [collections=this.collections] - Key-value map of collection states.
    */
   async load_collections(collections = this.collections) {
-    const collection_keys = Object.keys(collections || {}).filter((key) => collections[key] !== "loaded").sort((a, b) => {
+    const collection_keys = Object.keys(collections || {}).filter((key) => collections[key] === "init").sort((a, b) => {
       const order_a = this.config.collections?.[a]?.load_order || 0;
       const order_b = this.config.collections?.[b]?.load_order || 0;
       return order_a - order_b;
@@ -1127,19 +996,6 @@ var SmartEnv = class {
         console.log(`Loaded ${this[key].collection_key} in ${this[key].load_time_ms}ms`);
       }
     }
-  }
-  /**
-   * Removes a main from the global.smart_env_configs to exclude it on reload
-   * @param {Class} main
-   * @param {Object|null} [unload_config=null]
-   */
-  static unload_main(main) {
-    const main_key = camel_case_to_snake_case(main.constructor.name);
-    this.smart_env_configs[main_key] = null;
-    delete this.smart_env_configs[main_key];
-  }
-  unload_main(main) {
-    this.constructor.unload_main(main);
   }
   /**
    * Triggers a save event in all known collections.
@@ -1181,14 +1037,17 @@ var SmartEnv = class {
   }
   /**
    * Renders a named component using an optional scope and options.
-   * @deprecated use env.smart_components.render instead (2025-10-11)
+   * Also exposed as env.smart_components.render_component before initialization.
    * @param {string} component_key
    * @param {Object} scope
    * @param {Object} [opts]
-   * @returns {Promise<HTMLElement>}
+   * @returns {Promise<HTMLElement|DocumentFragment>}
    */
   async render_component(component_key, scope, opts = {}) {
-    return this.smart_components.render_component(component_key, scope, opts);
+    const components = this.config.components;
+    const render37 = scoped_render(components, scope?.key, component_key) ?? component_render(components, component_key) ?? component_render(component_group(components, "global"), component_key);
+    if (!render37) throw new Error(`SmartComponents: no component found for key ${component_key}`);
+    return render37.call(this.smart_view, scope, opts);
   }
   /**
    * A built-in settings schema for this environment.
@@ -1197,9 +1056,6 @@ var SmartEnv = class {
    */
   get settings_config() {
     return {};
-  }
-  get global_prop() {
-    return this.opts.global_prop ?? "smart_env";
   }
   get fs_module_config() {
     return this.opts.modules.smart_fs;
@@ -1214,26 +1070,7 @@ var SmartEnv = class {
     return this.smart_fs;
   }
   get env_data_dir() {
-    const env_settings_files = this.fs.file_paths?.filter((path) => path.endsWith("smart_env.json")) || [];
-    let env_data_dir = ".smart-env";
-    if (env_settings_files.length > 0) {
-      if (env_settings_files.length > 1) {
-        const env_data_dir_counts = env_settings_files.map((path) => {
-          const dir = path.split("/").slice(-2, -1)[0];
-          return {
-            dir,
-            count: this.fs.file_paths.filter((p) => p.includes(dir)).length
-          };
-        });
-        env_data_dir = env_data_dir_counts.reduce(
-          (max, dir_obj) => dir_obj.count > max.count ? dir_obj : max,
-          env_data_dir_counts[0]
-        ).dir;
-      } else {
-        env_data_dir = env_settings_files[0].split("/").slice(-2, -1)[0];
-      }
-    }
-    return env_data_dir;
+    return ".smart-env";
   }
   get data_fs() {
     if (!this._fs) {
@@ -1246,7 +1083,8 @@ var SmartEnv = class {
   }
   get data_fs_path() {
     if (!this._data_fs_path) {
-      this._data_fs_path = (this.opts.env_path + (this.opts.env_path ? this.opts.env_path.includes("\\") ? "\\" : "/" : "") + this.env_data_dir).replace(/\\\\/g, "\\").replace(/\/\//g, "/");
+      const env_path = this.opts.env_path || "";
+      this._data_fs_path = (env_path + (env_path ? env_path.includes("\\") ? "\\" : "/" : "") + this.env_data_dir).replace(/\\\\/g, "\\").replace(/\/\//g, "/");
     }
     return this._data_fs_path;
   }
@@ -1269,9 +1107,16 @@ var SmartEnv = class {
    * @returns {Promise<Object>} the loaded settings
    */
   async load_settings() {
-    if (!await this.data_fs.exists("smart_env.json")) await this.save_settings({});
-    let settings = JSON.parse(JSON.stringify(this.config.default_settings || {}));
-    deep_merge(settings, JSON.parse(await this.data_fs.read("smart_env.json")));
+    let saved = {};
+    if (await this.data_fs.exists("smart_env.json")) {
+      saved = JSON.parse(await this.data_fs.read("smart_env.json"));
+      if (saved === null || typeof saved !== "object" || Array.isArray(saved)) {
+        throw new TypeError("smart_env.json must contain a settings object.");
+      }
+    } else if (!await this.data_fs.exists("")) {
+      await this.data_fs.mkdir("");
+    }
+    const settings = SmartSettings.apply_defaults(saved, this.config.default_settings);
     this._saved = true;
     const smart_sources_settings = settings.smart_sources;
     if (smart_sources_settings) {
@@ -1300,10 +1145,8 @@ var SmartEnv = class {
     this.smart_sources._fs = null;
     await this.smart_sources.init_fs();
   }
-  // DEPRECATED
   /**
-   * Lazily instantiate the module 'smart_view'.
-   * @deprecated use env.smart_components instead (2025-09-30)
+   * Lazily share one SmartView across this environment's renderers.
    * @returns {object}
    */
   get smart_view() {
@@ -1316,9 +1159,8 @@ var SmartEnv = class {
   get collections_loaded() {
     return this.state === "loaded";
   }
-  /** @deprecated Use this['main_class_name'] instead of this.main/this.plugin */
   get main() {
-    return this.smart_env_configs[this.mains[0]]?.main;
+    return this._main;
   }
   /**
    * @deprecated use component pattern instead
@@ -1351,6 +1193,33 @@ var SmartEnv = class {
     return this.main;
   }
 };
+function component_render(components, key) {
+  if (!components || !Object.hasOwn(components, key)) return;
+  const entry = components[key];
+  if (typeof entry === "function") return entry;
+  if (entry && Object.hasOwn(entry, "render") && typeof entry.render === "function") return entry.render;
+}
+function scoped_render(components, scope_key, key) {
+  if (!components || typeof scope_key !== "string" || !scope_key) return;
+  const literal = component_render(component_group(components, scope_key), key);
+  if (literal || !scope_key.includes(".")) return literal;
+  for (const part of scope_key.split(".")) {
+    components = component_group(components, part);
+    if (!components) return;
+  }
+  return component_render(components, key);
+}
+function component_group(components, key) {
+  if (!components || !Object.hasOwn(components, key)) return;
+  const group = components[key];
+  if (!group || typeof group !== "object") return;
+  if (!Object.hasOwn(group, "render")) return group;
+  if (typeof group.render === "object" && component_render(group, "render")) return group;
+}
+function apply_defaults(env, defaults) {
+  if (env.smart_settings?.apply_defaults) env.smart_settings.apply_defaults(defaults);
+  else SmartSettings.apply_defaults(env.settings, defaults);
+}
 function collection_to_plain(collection) {
   return {
     items: Object.fromEntries(
@@ -1365,12 +1234,6 @@ function build_events_opts(module_config) {
   }
   const adapter_class = module_config.adapter_class || module_config.adapter;
   return adapter_class ? { adapter_class } : {};
-}
-function get_version_number(subject) {
-  return typeof subject?.version === "number" ? subject.version : 0;
-}
-function is_global_env_locked(global_ref) {
-  return Object.getOwnPropertyDescriptor(global_ref, "smart_env")?.configurable === false;
 }
 
 // node_modules/obsidian-smart-env/node_modules/smart-environment/utils/action_entry.js
@@ -1387,27 +1250,19 @@ function get_scope_env(scope) {
   return env;
 }
 function resolve_action_scope(env, action_key, action_entry, params = {}) {
-  const action_scope4 = action_entry.action_scope;
-  if (is_disabled(action_scope4)) return env;
-  validate_action_scope(action_scope4, action_key);
-  if (typeof action_scope4.resolve === "function") {
-    return action_scope4.resolve({
-      env,
-      params,
-      action_key,
-      action_entry
-    });
-  }
-  if (action_scope4.type === "env") return env;
-  const collection = env[action_scope4.collection_key];
-  if (action_scope4.type === "collection") {
+  const action_scope6 = action_entry.action_scope;
+  if (is_disabled(action_scope6)) return env;
+  validate_action_scope(action_scope6, action_key);
+  if (action_scope6.type === "env") return env;
+  const collection = env[action_scope6.collection_key];
+  if (action_scope6.type === "collection") {
     return collection ?? null;
   }
-  return collection?.get?.(params[action_scope4.item_arg]) ?? null;
+  return collection?.get?.(params[action_scope6.item_arg]) ?? null;
 }
-function is_action_scope_compatible(env, action_scope4, scope) {
-  if (!is_disabled(action_scope4)) {
-    validate_action_scope(action_scope4);
+function is_action_scope_compatible(env, action_scope6, scope) {
+  if (!is_disabled(action_scope6)) {
+    validate_action_scope(action_scope6);
   }
   if (!scope) return false;
   try {
@@ -1415,11 +1270,11 @@ function is_action_scope_compatible(env, action_scope4, scope) {
   } catch {
     return false;
   }
-  if (is_disabled(action_scope4)) return true;
-  if (action_scope4.type === "env") return scope === env;
-  const collection = env[action_scope4.collection_key];
+  if (is_disabled(action_scope6)) return true;
+  if (action_scope6.type === "env") return scope === env;
+  const collection = env[action_scope6.collection_key];
   if (!collection) return false;
-  if (action_scope4.type === "collection") {
+  if (action_scope6.type === "collection") {
     return scope === collection;
   }
   return scope.collection === collection;
@@ -1449,26 +1304,54 @@ function run_action_entry(scope, action_key, params = {}, {
   };
   return action(action_params);
 }
-function validate_action_scope(action_scope4, action_key = "") {
+function validate_action_scope(action_scope6, action_key = "") {
   const suffix = action_key ? ` for action: ${action_key}` : "";
-  if (!action_scope4 || typeof action_scope4 !== "object" || Array.isArray(action_scope4)) {
+  if (!action_scope6 || typeof action_scope6 !== "object" || Array.isArray(action_scope6)) {
     throw new TypeError(`Invalid action_scope${suffix}`);
   }
-  if (!["env", "collection", "item"].includes(action_scope4.type)) {
+  if (!["env", "collection", "item"].includes(action_scope6.type)) {
     throw new TypeError(`Invalid action_scope type${suffix}`);
   }
-  if (action_scope4.type !== "env" && (typeof action_scope4.collection_key !== "string" || !action_scope4.collection_key.trim())) {
+  if (action_scope6.type !== "env" && (typeof action_scope6.collection_key !== "string" || !action_scope6.collection_key.trim())) {
     throw new TypeError(`Invalid action_scope collection_key${suffix}`);
   }
-  if (action_scope4.type === "item" && (typeof action_scope4.item_arg !== "string" || !action_scope4.item_arg.trim())) {
+  if (action_scope6.type === "item" && (typeof action_scope6.item_arg !== "string" || !action_scope6.item_arg.trim())) {
     throw new TypeError(`Invalid action_scope item_arg${suffix}`);
-  }
-  if (typeof action_scope4.resolve !== "undefined" && typeof action_scope4.resolve !== "function") {
-    throw new TypeError(`Invalid action_scope resolve${suffix}`);
   }
 }
 function is_disabled(value) {
   return value === false || value === null || typeof value === "undefined";
+}
+
+// node_modules/obsidian-smart-env/src/utils/plugin_config.js
+var MIN_COMPATIBLE_SMART_ENV_VERSION = "3.0.0";
+function is_supported_smart_env_version(version9) {
+  return compare_versions(version9, MIN_COMPATIBLE_SMART_ENV_VERSION) >= 0;
+}
+function is_supported_plugin(record) {
+  return Boolean(record?.main) && (!record.opts || is_supported_smart_env_version(record.opts.version));
+}
+function build_plugin_config(records, primary_main_key) {
+  const config = {};
+  const keys = Object.keys(records);
+  const primary = keys.indexOf(primary_main_key);
+  if (primary > 0) {
+    keys.splice(primary, 1);
+    keys.unshift(primary_main_key);
+  }
+  for (const key of keys) {
+    const record = records[key];
+    if (!is_supported_plugin(record)) {
+      delete records[key];
+      continue;
+    }
+    if (!record.opts) {
+      console.warn(`SmartEnv: '${key}' opts missing, skipping`);
+      continue;
+    }
+    merge_env_config(config, normalize_opts(deep_clone_config(record.opts)));
+  }
+  return config;
 }
 
 // node_modules/obsidian-smart-env/node_modules/smart-file-system/utils/glob_to_regex.js
@@ -2269,7 +2152,7 @@ var ObsidianFsAdapter = class {
     return this.get_base_path() + sep + rel_path;
   }
   /**
-   * Registers Obsidian vault/workspace listeners that emit Smart Environment events for Smart Sources.
+   * Registers Obsidian vault listeners that emit Smart Environment events for Smart Sources.
    * @param {import('smart-sources').SmartSources} sources_collection
    * @returns {boolean}
    */
@@ -2319,16 +2202,6 @@ var ObsidianFsAdapter = class {
         emit_event("sources:deleted", {
           path: file.path,
           event_source: "obsidian:vault.delete"
-        });
-      })
-    );
-    plugin.registerEvent(
-      app2.workspace.on("editor-change", (_editor, info) => {
-        const file = info?.file;
-        if (!file) return;
-        emit_event("sources:modified", {
-          path: file.path,
-          event_source: "obsidian:workspace.editor-change"
         });
       })
     );
@@ -2473,6 +2346,22 @@ function convert_to_human_readable_size(size = 0) {
     return `${(size / 1e3).toFixed(1)} KB`;
   }
   return `${size} bytes`;
+}
+
+// node_modules/obsidian-smart-env/node_modules/smart-utils/deep_merge.js
+function deep_merge(target = {}, source = {}) {
+  for (const key in source) {
+    if (!Object.prototype.hasOwnProperty.call(source, key)) continue;
+    if (is_plain_object3(source[key]) && is_plain_object3(target[key])) {
+      deep_merge(target[key], source[key]);
+    } else {
+      target[key] = source[key];
+    }
+  }
+  return target;
+}
+function is_plain_object3(o) {
+  return o && typeof o === "object" && !Array.isArray(o);
 }
 
 // node_modules/obsidian-smart-env/node_modules/smart-utils/cos_sim.js
@@ -2737,9 +2626,9 @@ ${attributes}
    * @param {Object} [opts.scope={}] - The scope to use when rendering settings (should have settings property).
    * @returns {Promise<DocumentFragment>}
    */
-  async render_settings(settings_config13, opts = {}) {
-    const is_fx = typeof settings_config13 === "function";
-    const html = Object.entries(is_fx ? await settings_config13(opts.scope) : settings_config13).map(([setting_key, setting_config]) => {
+  async render_settings(settings_config12, opts = {}) {
+    const is_fx = typeof settings_config12 === "function";
+    const html = Object.entries(is_fx ? await settings_config12(opts.scope) : settings_config12).map(([setting_key, setting_config]) => {
       if (!setting_config.setting) {
         setting_config.setting = setting_key;
       }
@@ -3644,11 +3533,24 @@ var ignored_meta_keys = /* @__PURE__ */ new Set(["length", "name", "prototype"])
 function create_actions_proxy(ctx, actions_source) {
   const actions_sources = Array.isArray(actions_source) && actions_source.length ? actions_source : [actions_source || empty_actions];
   const target = /* @__PURE__ */ Object.create(null);
-  proxy_state.set(target, {
-    ctx,
-    registry: get_actions_registry(actions_sources)
-  });
-  return new Proxy(target, actions_proxy_handler);
+  const proxy = new Proxy(target, actions_proxy_handler);
+  const state = { ctx, registry: get_actions_registry(actions_sources) };
+  proxy_state.set(target, state);
+  proxy_state.set(proxy, state);
+  return proxy;
+}
+function get_scoped_actions(ctx, refresh = false) {
+  const env = ctx.env;
+  if (!refresh && ctx._actions && ctx._actions_revision === env.config_revision) return ctx._actions;
+  const previous = ctx._actions;
+  const actions = create_actions_proxy(ctx, ctx.action_sources);
+  const prior = proxy_state.get(previous);
+  if (prior?.overrides && prior.ctx === ctx) {
+    for (const key of prior.overrides) actions[key] = previous[key];
+  }
+  ctx._actions = actions;
+  ctx._actions_revision = env.config_revision;
+  return actions;
 }
 var actions_proxy_handler = {
   get(target, prop) {
@@ -3687,14 +3589,15 @@ var actions_proxy_handler = {
   },
   defineProperty(target, prop, descriptor) {
     if (!("value" in descriptor)) return false;
-    target[prop] = descriptor.value;
-    return true;
+    return this.set(target, prop, descriptor.value);
   },
   set(target, prop, value) {
+    (proxy_state.get(target).overrides ??= /* @__PURE__ */ new Set()).add(prop);
     target[prop] = value;
     return true;
   },
   deleteProperty(target, prop) {
+    proxy_state.get(target).overrides?.delete(prop);
     if (has_own(target, prop)) delete target[prop];
     return true;
   }
@@ -4118,15 +4021,18 @@ var CollectionItem = class _CollectionItem {
    * @returns {Object}
    */
   get actions() {
-    if (!this._actions) {
-      this._actions = create_actions_proxy(this, [
-        this.env.config.actions,
-        // main actions scope for actions/ exports
-        this.env.opts.items?.[this.item_type_key]?.actions
-        // DEPRECATED OR KEEP?
-      ]);
-    }
-    return this._actions;
+    return get_scoped_actions(this);
+  }
+  /** @this {CollectionItemThis} */
+  get action_sources() {
+    const env = this.env;
+    const config = env.config;
+    const key = this.item_type_key;
+    return [
+      config.actions,
+      // main actions scope for actions/ exports
+      env.opts?.items?.[key]?.actions ?? config.items?.[key]?.actions
+    ];
   }
   /**
    * Derives the collection key from the class name.
@@ -4250,8 +4156,13 @@ var CollectionItem = class _CollectionItem {
    * @returns {Object}
    */
   get settings() {
-    if (!this.env.settings[this.collection_key]) this.env.settings[this.collection_key] = {};
-    return this.env.settings[this.collection_key];
+    const { settings, smart_settings } = this.env;
+    const key = this.collection_key;
+    if (!settings[key]) {
+      if (smart_settings?.apply_defaults) smart_settings.apply_defaults({}, key);
+      else settings[key] = {};
+    }
+    return settings[key];
   }
   /**
    * @this {CollectionItemThis}
@@ -4313,6 +4224,7 @@ var Collection = class {
     if (opts.collection_key) this.collection_key = opts.collection_key;
     this.env[this.collection_key] = this;
     this.config = this.env.config;
+    this._inherited_actions = this.config?.collections?.[this.collection_key]?.actions;
     this.items = {};
     this.loaded = null;
     this._loading = false;
@@ -4579,9 +4491,9 @@ var Collection = class {
       this.opts.item_type
       // Is this necessary? (2026-04-11 needs review - ideally should be able to rely on env.config for this)
     ].filter(Boolean).sort((a, b) => {
-      const a_version = a?.class?.version || a.version || 0;
-      const b_version = b?.class?.version || b.version || 0;
-      return b_version - a_version;
+      const a_version = a.version !== void 0 ? a.version : a?.class?.version;
+      const b_version = b.version !== void 0 ? b.version : b?.class?.version;
+      return compare_versions(b_version, a_version);
     });
     if (available.length === 0) {
       throw new Error(`No item_type found for collection '${this.collection_key}' with item_name '${this.item_name}' or class_name '${this.item_class_name}'`);
@@ -4695,23 +4607,13 @@ var Collection = class {
    * @returns {Object}
    */
   get settings() {
-    if (!this.env.settings[this.collection_key]) {
-      this.env.settings[this.collection_key] = this.default_settings;
+    const { settings, smart_settings } = this.env;
+    const key = this.collection_key;
+    if (!settings[key]) {
+      if (smart_settings?.apply_defaults) smart_settings.apply_defaults(this.default_settings, key);
+      else settings[key] = this.default_settings;
     }
-    return this.env.settings[this.collection_key];
-  }
-  /**
-   * Current secrets for the collection.
-   * Initializes with empty object if none exist.
-   * @this {CollectionThis}
-   * @returns {Object|undefined}
-   */
-  get secrets() {
-    if (!this.env.smart_secrets) return;
-    if (!this.env.smart_secrets.secrets[this.collection_key]) {
-      this.env.smart_secrets.secrets[this.collection_key] = {};
-    }
-    return this.env.smart_secrets.secrets[this.collection_key];
+    return settings[key];
   }
   /**
    * Unloads collection data from memory.
@@ -4780,25 +4682,31 @@ var Collection = class {
    * @returns {Object} Bound action functions keyed by name.
    */
   get actions() {
-    if (!this.constructor.key) this.constructor.key = this.collection_key;
-    if (!this._actions) {
-      this._actions = create_actions_proxy(this, [
-        this.env?.config?.actions,
-        this.env?.config?.collections?.[this.collection_key]?.actions,
-        this.env?.opts?.collections?.[this.collection_key]?.actions,
-        this.opts?.actions
-      ]);
-    }
-    return this._actions;
+    return get_scoped_actions(this);
   }
   /**
-   * Clears cached actions proxy and rebuilds on next access.
+   * Ordered from environment defaults to explicit collection options.
+   * @this {CollectionThis}
+   */
+  get action_sources() {
+    if (!this.constructor.key) this.constructor.key = this.collection_key;
+    const env = this.env;
+    const config = env.config;
+    const key = this.collection_key;
+    const sources = [config?.actions, config?.collections?.[key]?.actions];
+    const opts = env.opts;
+    if (opts !== config) sources.push(opts?.collections?.[key]?.actions);
+    const local_actions = this.opts?.actions;
+    if (local_actions && local_actions !== this._inherited_actions) sources.push(local_actions);
+    return sources;
+  }
+  /**
+   * Rebind the latest sources while preserving explicit overrides.
    * @this {CollectionThis}
    * @returns {Object} Rebuilt proxy with latest source snapshot.
    */
   refresh_actions() {
-    this._actions = null;
-    return this.actions;
+    return get_scoped_actions(this, true);
   }
   // debounce running process save queue
   /**
@@ -6012,10 +5920,11 @@ var SmartEntities = class extends Collection {
    * @returns {EmbedModel|null} The embedding model instance or null if none.
    */
   get embed_model() {
-    if (this.env.embedding_models.default) {
-      return this.env.embedding_models.default.instance;
+    if (!this.env.embedding_models) {
+      throw new Error("DEPRECATED SMART ENVIRONMENT LOADED: UPDATE SMART PLUGINS.");
     }
-    throw new Error("DEPRECATED SMART ENVIRONMENT LOADED: UPDATE SMART PLUGINS.");
+    const model_item = this.env.embedding_models.default;
+    return model_item ? model_item.instance : null;
   }
   /**
    * @this {SmartEntitiesThis}
@@ -7084,8 +6993,13 @@ async function find_connections2(params = {}) {
 }
 find_connections2.action_type = "connections";
 
+// node_modules/obsidian-smart-env/node_modules/smart-sources/actions/get_embed_input/data.js
+async function source_data_get_embed_input(params = {}) {
+  return await this.actions.source_markdown_get_embed_input(params);
+}
+
 // node_modules/obsidian-smart-env/node_modules/smart-sources/actions/get_embed_input/markdown.js
-async function source_get_embed_input_markdown(params = {}) {
+async function source_markdown_get_embed_input(params = {}) {
   const has_content = typeof params.content === "string";
   if (has_content) {
     this._embed_input = null;
@@ -7100,29 +7014,26 @@ async function source_get_embed_input_markdown(params = {}) {
   if (this.excluded_lines.length) {
     const content_lines = content.split("\n");
     this.excluded_lines.forEach((lines) => {
-      const { start, end } = lines;
-      for (let i = start; i <= end; i++) {
+      const [start, end] = lines;
+      for (let i = start - 1; i < end; i++) {
         content_lines[i] = "";
       }
     });
     content = content_lines.filter((line) => line.length).join("\n");
   }
   const breadcrumbs = this.path.split("/").join(" > ").replace(".md", "");
-  const max_tokens = this.collection.embed_model.model.data.max_tokens || 500;
+  const embed_model = this.collection.embed_model;
+  const max_tokens = embed_model?.model.data.max_tokens || 500;
   const max_chars = Math.floor(max_tokens * 3.7);
-  this._embed_input = `${breadcrumbs}:
+  const embed_input = `${breadcrumbs}:
 ${content}`.substring(0, max_chars);
-  return this._embed_input;
-}
-
-// node_modules/obsidian-smart-env/node_modules/smart-sources/actions/get_embed_input/data.js
-async function source_get_embed_input_data(params = {}) {
-  return await source_get_embed_input_markdown.call(this, params);
+  if (embed_model) this._embed_input = embed_input;
+  return embed_input;
 }
 
 // node_modules/obsidian-smart-env/node_modules/smart-sources/actions/get_embed_input/text.js
-async function source_get_embed_input_text(params = {}) {
-  return await source_get_embed_input_markdown.call(this, params);
+async function source_text_get_embed_input(params = {}) {
+  return await this.actions.source_markdown_get_embed_input(params);
 }
 
 // node_modules/obsidian-smart-env/node_modules/smart-sources/smart_source.js
@@ -7349,13 +7260,29 @@ var SmartSource = class extends SmartEntity {
    * Reads the entire content of the source file.
    * @async
    * @param {Object} [opts={}] - Additional options for reading.
+   * @param {boolean} [opts.throw_on_error=false] - Throw read failures instead of returning an empty string.
    * @returns {Promise<string>} A promise that resolves with the content of the file.
    */
   async read(opts = {}) {
+    const {
+      throw_on_error = false,
+      ...adapter_opts
+    } = opts;
     try {
-      return await this.use_source_adapter("read", opts) || "";
+      const result = await this.use_source_adapter("read", adapter_opts);
+      if (result === null || result === void 0) {
+        if (throw_on_error) {
+          throw new Error(`No content returned while reading ${this.key}.`);
+        }
+        return "";
+      }
+      return result || "";
     } catch (error) {
-      console.error(`Error during reading ${this.key} (returning empty string)`, error);
+      console.error(
+        `Error during reading ${this.key}${throw_on_error ? "" : " (returning empty string)"}`,
+        error
+      );
+      if (throw_on_error) throw error;
       return "";
     }
   }
@@ -7458,7 +7385,7 @@ var SmartSource = class extends SmartEntity {
   /**
    * Retrieves the lines excluded from embedding.
    * @readonly
-   * @returns {Array<Object>} An array of objects with `start` and `end` line numbers.
+   * @returns {Array<[number, number]>} Inclusive, 1-based `[start, end]` line ranges.
    */
   get excluded_lines() {
     return this.blocks.filter((block) => block.excluded).map((block) => block.lines);
@@ -7683,9 +7610,9 @@ var smart_source_default = {
   class: SmartSource,
   actions: {
     find_connections: find_connections2,
-    source_get_embed_input_data,
-    source_get_embed_input_markdown,
-    source_get_embed_input_text
+    source_data_get_embed_input,
+    source_markdown_get_embed_input,
+    source_text_get_embed_input
   }
 };
 
@@ -8017,6 +7944,7 @@ function get_block_breadcrumbs_length(block_key = "") {
 
 // node_modules/obsidian-smart-env/src/modules/embeddings.js
 var EMBEDDING_SAVE_CHECKPOINT_SIZE = 1e3;
+var MAX_VECTOR_CAPACITY_HEADROOM_BYTES = 16 * 1024 * 1024;
 var EmbeddingsVectorAdapter = class extends DefaultEntitiesVectorAdapter {
   process_embed_queue() {
     if (this._process_embed_queue_promise) {
@@ -8039,6 +7967,7 @@ var EmbeddingsVectorAdapter = class extends DefaultEntitiesVectorAdapter {
     return this._process_embed_queue_promise;
   }
   async process_embed_queue_once() {
+    if (!this.collection?.embeddings?.embed_model_item) return;
     const embed_queue = this.collection?.embed_queue || [];
     if (!embed_queue.length) return;
     const owns_embed_run = !this._is_processing_embed_queue;
@@ -8081,6 +8010,7 @@ var EmbeddingsVectorAdapter = class extends DefaultEntitiesVectorAdapter {
           await embeddings.reserve_vector_capacity(expected_new_rows, file_info.file);
         }
       }
+      if (!this.collection.embeddings.embed_model_item) return;
       return await super.process_embed_queue();
     } finally {
       previous_defer_states.forEach((state) => {
@@ -8169,6 +8099,34 @@ var EmbeddingsVectorAdapter = class extends DefaultEntitiesVectorAdapter {
     }
   }
 };
+function get_embedding_model_fingerprint_key(model_item, embedding_space_id = "") {
+  const model_data = model_item?.data || {};
+  const model_key = model_data.model_key || model_item?.model_key || "";
+  const fingerprint_data = {
+    provider_key: model_data.provider_key || "",
+    model_key,
+    dimensions: model_data.dims || model_data.dimensions || "",
+    max_tokens: Number(model_data.max_tokens || 0)
+  };
+  if (embedding_space_id) {
+    fingerprint_data.embedding_space_id = embedding_space_id;
+  }
+  return JSON.stringify(fingerprint_data);
+}
+function get_embedding_model_space_id(model_item) {
+  const model_data = model_item?.data || {};
+  const model_key = model_data.model_key || model_item?.model_key || "";
+  const models = model_item?.ProviderAdapterClass?.defaults?.models;
+  return models?.[model_key]?.semantic_profile?.embedding_space_id || "";
+}
+function get_embedding_model_fingerprint(model_item, params = {}) {
+  const embedding_space_id = params.legacy ? "" : get_embedding_model_space_id(model_item);
+  const fingerprint_key = get_embedding_model_fingerprint_key(
+    model_item,
+    embedding_space_id
+  );
+  return `mf_${murmur_hash_32_alphanumeric(fingerprint_key)}`;
+}
 var Embeddings = class _Embeddings {
   static version = 2;
   constructor(scope, opts = {}) {
@@ -8214,24 +8172,19 @@ var Embeddings = class _Embeddings {
     return this.embed_model_data.model_key || this.embed_model_item?.model_key || "";
   }
   get embedding_space_id() {
-    const models = this.embed_model_item?.ProviderAdapterClass?.defaults?.models;
-    return models?.[this.embed_model_key]?.semantic_profile?.embedding_space_id || "";
+    return get_embedding_model_space_id(this.embed_model_item);
   }
-  get_model_fingerprint_key(embedding_space_id = "") {
-    const model_data = this.embed_model_data;
-    const fingerprint_data = {
-      provider_key: model_data.provider_key || "",
-      model_key: model_data.model_key || this.embed_model_key || "",
-      dimensions: model_data.dims || model_data.dimensions || "",
-      max_tokens: Number(model_data.max_tokens || 0)
-    };
-    if (embedding_space_id) {
-      fingerprint_data.embedding_space_id = embedding_space_id;
-    }
-    return JSON.stringify(fingerprint_data);
+  get_model_fingerprint_key(embedding_space_id = "", model_item = this.embed_model_item) {
+    return get_embedding_model_fingerprint_key(
+      model_item,
+      embedding_space_id
+    );
+  }
+  get_model_fingerprint(model_item = this.embed_model_item, params = {}) {
+    return get_embedding_model_fingerprint(model_item, params);
   }
   get legacy_model_fingerprint() {
-    return `mf_${murmur_hash_32_alphanumeric(this.get_model_fingerprint_key())}`;
+    return this.get_model_fingerprint(this.embed_model_item, { legacy: true });
   }
   get dims() {
     const dims = Number(
@@ -8451,6 +8404,90 @@ var Embeddings = class _Embeddings {
     }
     return results.filter(Boolean);
   }
+  /**
+   * Return the top collection items by cosine similarity without applying filters.
+   * Reads candidate vectors directly from the active contiguous Float32Array.
+   *
+   * @param {{vec: Float32Array, k: number}} params
+   * @returns {Array<{item: object, score: number}>}
+   */
+  top_k(params = {}) {
+    const { vec, k } = params;
+    if (!vec?.length || !Number.isInteger(k) || k <= 0) return [];
+    const file_info = this.get_active_file_info();
+    const vectors = this._vectors_by_file?.[file_info?.file];
+    if (!vectors?.length || !file_info?.dims) return [];
+    const dims = file_info.dims;
+    if (vec.length !== dims) {
+      throw new Error("Vectors must have the same length");
+    }
+    let source_magnitude = 0;
+    for (let dim_i = 0; dim_i < dims; dim_i += 1) {
+      const source_value = vec[dim_i];
+      source_magnitude += source_value * source_value;
+    }
+    source_magnitude = Math.sqrt(source_magnitude);
+    const results_state = {
+      min: Number.POSITIVE_INFINITY,
+      minResult: null,
+      results: /* @__PURE__ */ new Set()
+    };
+    const items = Object.values(this.collection?.items || {});
+    for (let item_i = 0; item_i < items.length; item_i += 1) {
+      const item = items[item_i];
+      const ref = this.get_item_embedding_ref(
+        item,
+        void 0,
+        file_info.model_fingerprint
+      );
+      if (ref?.file !== file_info.file || !ref.read_hash || ref.read_hash !== item.read_hash || !Number.isInteger(ref.file_i) || ref.file_i < 0) continue;
+      const vector_start = ref.file_i * dims;
+      const vector_end = vector_start + dims;
+      if (vector_end > file_info.value_count) continue;
+      let dot_product = 0;
+      let target_magnitude = 0;
+      for (let dim_i = 0; dim_i < dims; dim_i += 1) {
+        const source_value = vec[dim_i];
+        const target_value = vectors[vector_start + dim_i];
+        dot_product += source_value * target_value;
+        target_magnitude += target_value * target_value;
+      }
+      target_magnitude = Math.sqrt(target_magnitude);
+      const score = source_magnitude < 1e-8 || target_magnitude < 1e-8 ? 0 : dot_product / (source_magnitude * target_magnitude);
+      if (!Number.isFinite(score)) continue;
+      if (results_state.results.size < k || score > results_state.min) {
+        results_acc(results_state, { item, score }, k);
+      }
+    }
+    return Array.from(results_state.results).sort(sort_by_score_descending);
+  }
+  /**
+   * Calculate raw cosine similarity for stored items or transient { vec } targets.
+   * Vector getters retain their storage/ref validation; each vector is read once.
+   * Missing vectors throw coded errors so score actions can preserve their result
+   * contract without forcing Pro to materialize healthy indexed vectors first.
+   *
+   * @param {object} from_item
+   * @param {object} to_item
+   * @returns {number}
+   * @throws {Error} With code MISSING_FROM_VECTOR or MISSING_TO_VECTOR when absent.
+   * @throws {Error} When vector dimensions differ; other calculation errors propagate.
+   */
+  cosine_similarity(from_item, to_item) {
+    const from_vec = from_item?.vec;
+    if (!from_vec) {
+      const error = new Error("Missing from_item.vec");
+      error.code = "MISSING_FROM_VECTOR";
+      throw error;
+    }
+    const to_vec = to_item?.vec;
+    if (!to_vec) {
+      const error = new Error("Missing to_item.vec");
+      error.code = "MISSING_TO_VECTOR";
+      throw error;
+    }
+    return cos_sim(from_vec, to_vec);
+  }
   get_item_vector(item, type = DEFAULT_EMBEDDING_TYPE) {
     const model_fingerprint = this.model_fingerprint;
     const active_file = this.active_file;
@@ -8598,12 +8635,23 @@ var Embeddings = class _Embeddings {
   ensure_vector_capacity(file, dims, min_value_count) {
     const vectors = this.ensure_vectors(file, dims);
     if (vectors.length >= min_value_count) return vectors;
-    let next_length = vectors.length || 0;
-    while (next_length < min_value_count) {
-      next_length = next_length ? next_length * 2 : dims;
+    const required_growth = min_value_count - vectors.length;
+    const max_headroom = Math.max(
+      dims,
+      Math.floor(
+        MAX_VECTOR_CAPACITY_HEADROOM_BYTES / Float32Array.BYTES_PER_ELEMENT / dims
+      ) * dims
+    );
+    const headroom = vectors.length ? Math.min(required_growth, max_headroom) : 0;
+    const next_length = min_value_count + headroom;
+    let next_vectors;
+    try {
+      next_vectors = new Float32Array(next_length);
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      next_vectors = new Float32Array(min_value_count);
     }
     const active_value_count = this.get_vector_value_count(file);
-    const next_vectors = new Float32Array(next_length);
     next_vectors.set(vectors.subarray(0, active_value_count));
     this._vectors_by_file[file] = next_vectors;
     return next_vectors;
@@ -11304,7 +11352,15 @@ var SmartSources2 = class extends SmartSources {
     this.mark_embed_queue_dirty();
     this.block_collection?.mark_embed_queue_dirty?.();
   }
+  // The base init enumerates sources and installs file watchers. Both need a current vault inventory.
+  async init() {
+  }
+  async init_fs(opts) {
+    if (!this.fs_items_initialized && !opts?.force_refresh) await this.env.fs.load_files();
+    return super.init_fs(opts);
+  }
   async process_load_queue() {
+    await super.init();
     await this.data_adapter.process_load_queue();
     if (this.block_collection) {
       this.block_collection.loaded = Object.keys(this.block_collection.items || {}).length;
@@ -11440,7 +11496,7 @@ function parse_markdown_blocks(markdown, opts = {}) {
   let in_frontmatter = false;
   let frontmatter_started = false;
   const root_heading_key = "#";
-  let in_code_block = false;
+  let code_fence = null;
   const codeblock_ranges = [];
   let codeblock_start = null;
   sub_block_counts[root_heading_key] = 0;
@@ -11463,7 +11519,7 @@ function parse_markdown_blocks(markdown, opts = {}) {
     if (in_frontmatter) {
       continue;
     }
-    if (!in_code_block && /^[-*+]\s+\[(?: |x|X)\]/.test(trimmed_line)) {
+    if (!code_fence && /^[-*+]\s+\[(?: |x|X)\]/.test(trimmed_line)) {
       task_lines.push(line_number);
       if (/^[-*+]\s+\[ \]/.test(trimmed_line)) {
         if (!tasks.incomplete) tasks.incomplete = { all: [], top: [] };
@@ -11473,11 +11529,16 @@ function parse_markdown_blocks(markdown, opts = {}) {
         tasks.incomplete.top.push(line_number);
       }
     }
-    if (trimmed_line.startsWith("```")) {
-      in_code_block = !in_code_block;
-      if (in_code_block && !codeblock_start) codeblock_start = line_number;
-      else if (!in_code_block && codeblock_start) {
+    const fence_match = trimmed_line.startsWith("```") || trimmed_line.startsWith("~~~") ? trimmed_line.match(/^(`{3,}|~{3,})(.*)$/) : null;
+    const opens_fence = !code_fence && fence_match && (fence_match[1][0] !== "`" || !fence_match[2].includes("`"));
+    const closes_fence = code_fence && fence_match && fence_match[1][0] === code_fence.char && fence_match[1].length >= code_fence.length && fence_match[2] === "";
+    if (opens_fence || closes_fence) {
+      if (opens_fence) {
+        code_fence = { char: fence_match[1][0], length: fence_match[1].length };
+        codeblock_start = line_number;
+      } else {
         codeblock_ranges.push([codeblock_start, line_number]);
+        code_fence = null;
         codeblock_start = null;
       }
       if (!current_content_block) {
@@ -11504,7 +11565,7 @@ function parse_markdown_blocks(markdown, opts = {}) {
       continue;
     }
     const heading_match = trimmed_line.match(/^(#{1,6})\s+(.+)$/);
-    if (heading_match && !in_code_block) {
+    if (heading_match && !code_fence) {
       const level = heading_match[1].length;
       let title = heading_match[2].trim();
       while (heading_stack.length > 0 && heading_stack[heading_stack.length - 1].level >= level) {
@@ -11561,7 +11622,7 @@ function parse_markdown_blocks(markdown, opts = {}) {
       continue;
     }
     const list_match = line.match(/^(\s*)([-*]|\d+\.) (.+)$/);
-    if (list_match && !in_code_block) {
+    if (list_match && !code_fence) {
       const indentation = list_match[1].length;
       if (indentation === 0) {
         if (current_list_item) {
@@ -11633,6 +11694,9 @@ function parse_markdown_blocks(markdown, opts = {}) {
     }
   }
   const total_lines = lines.length;
+  if (code_fence) {
+    codeblock_ranges.push([codeblock_start, total_lines + start_index - 1]);
+  }
   while (heading_stack.length > 0) {
     const finished_heading = heading_stack.pop();
     if (heading_lines[finished_heading.key][1] === null) {
@@ -11730,6 +11794,7 @@ var FileSourceContentAdapter = class extends SourceContentAdapter {
    */
   async read() {
     const content = await this.fs.read(this.file_path);
+    if (content?.error) throw new Error(content.error);
     this.data.last_read = {
       hash: this.create_hash(content || ""),
       at: Date.now()
@@ -12030,7 +12095,7 @@ var get_markdown_tags = (content = "") => {
 var MARKDOWN_OUTLINKS_VERSION = 2;
 var MarkdownSourceContentAdapter = class extends FileSourceContentAdapter {
   static extensions = ["md", "txt"];
-  static embed_input_action_key = "source_get_embed_input_markdown";
+  static embed_input_action_key = "source_markdown_get_embed_input";
   get embed_input_action_key() {
     return this.constructor.embed_input_action_key;
   }
@@ -12205,7 +12270,7 @@ var ObsidianMarkdownSourceContentAdapter = class extends MarkdownSourceContentAd
   /**
    * Returns metadata using Obsidian's metadataCache, merging frontmatter and tags.
    * @async
-   * @returns {Promise<Object|undefined>}
+   * @returns {Promise<Object>}
    */
   async get_metadata() {
     const app2 = this.item.env.main.app;
@@ -12215,7 +12280,7 @@ var ObsidianMarkdownSourceContentAdapter = class extends MarkdownSourceContentAd
       if (tags.length) cache.frontmatter.tags = tags;
       return cache.frontmatter;
     }
-    return tags.length ? { tags } : void 0;
+    return tags.length ? { tags } : {};
   }
   /**
    * Reads the file content. If opts.render_output is true, attempts to use
@@ -12263,7 +12328,7 @@ var ObsidianMarkdownSourceContentAdapter = class extends MarkdownSourceContentAd
 // node_modules/obsidian-smart-env/adapters/smart-sources/bases.js
 var BasesSourceContentAdapter = class extends FileSourceContentAdapter {
   static extensions = ["base"];
-  static embed_input_action_key = "source_get_embed_input_base";
+  static embed_input_action_key = "source_base_get_embed_input";
   get embed_input_action_key() {
     return this.constructor.embed_input_action_key;
   }
@@ -12299,7 +12364,7 @@ var BasesSourceContentAdapter = class extends FileSourceContentAdapter {
 // node_modules/obsidian-smart-env/adapters/smart-sources/rendered.js
 var RenderedSourceContentAdapter = class extends FileSourceContentAdapter {
   static extensions = ["rendered"];
-  static embed_input_action_key = "source_get_embed_input_rendered";
+  static embed_input_action_key = "source_rendered_get_embed_input";
   get embed_input_action_key() {
     return this.constructor.embed_input_action_key;
   }
@@ -12319,7 +12384,7 @@ function parse_canvas_json({ content } = {}) {
 }
 var CanvasSourceContentAdapter = class extends FileSourceContentAdapter {
   static extensions = ["canvas"];
-  static embed_input_action_key = "source_get_embed_input_canvas";
+  static embed_input_action_key = "source_canvas_get_embed_input";
   get embed_input_action_key() {
     return this.constructor.embed_input_action_key;
   }
@@ -13432,7 +13497,7 @@ var transformers_v4_worker_default2 = {
 };
 
 // node_modules/obsidian-smart-env/node_modules/smart-blocks/actions/get_embed_input/markdown.js
-async function block_get_embed_input_markdown(params = {}) {
+async function block_markdown_get_embed_input(params = {}) {
   const has_content = typeof params.content === "string" && params.content.length > 0;
   if (has_content) {
     this.clear_staged_embed_content?.();
@@ -13534,6 +13599,7 @@ var SmartBlock = class extends SmartEntity {
     try {
       return await this.block_adapter.read(params);
     } catch (e) {
+      if (params.throw_on_error) throw e;
       if (e.message.includes("BLOCK NOT FOUND")) {
         return 'BLOCK NOT FOUND (run "Prune" to remove)';
       } else {
@@ -13811,11 +13877,19 @@ var SmartBlock = class extends SmartEntity {
   }
   /**
    * Retrieves the SmartSource associated with the block.
+   *
+   * Detached blocks use `_source_override` for their unregistered parent.
+   * This lets source-dependent adapter selection (via `file_type`) work without
+   * adding hypothetical items to collections or using an existing same-key source.
+   * The override is instance-only, never persisted in `data`. Assign it before
+   * adapter resolution and keep it stable, since the selected adapter is cached.
+   * Without an override, source resolution remains the normal collection lookup.
+   *
    * @readonly
    * @returns {import("smart-sources").SmartSource} The associated SmartSource instance.
    */
   get source() {
-    return this.source_collection.get(this.source_key);
+    return this._source_override || this.source_collection.get(this.source_key);
   }
   /**
    * Retrieves the SmartSources collection instance.
@@ -13914,7 +13988,7 @@ var SmartBlock = class extends SmartEntity {
 var smart_block_default = {
   class: SmartBlock,
   actions: {
-    block_get_embed_input_markdown,
+    block_markdown_get_embed_input,
     find_connections
   }
 };
@@ -14021,197 +14095,9 @@ function clean_and_update_source_blocks(source, blocks_obj, task_lines = [], tas
   source.queue_save();
 }
 
-// node_modules/obsidian-smart-env/node_modules/smart-components/smart_component.js
-var SmartComponent = class extends CollectionItem {
-  static key = "smart_component";
-  static collection_key = "smart_components";
-  collection_key = "smart_components";
-  get_key() {
-    if (this.data?.key) return this.data.key;
-    const scope_key = this.scope_key;
-    const component_key = this.component_key;
-    const version4 = Number.isFinite(this.data?.version) ? this.data.version : 0;
-    const hash = this.data?.hash || "nohash";
-    const key_pcs = [];
-    if (!component_key.includes(scope_key) && scope_key !== "global") key_pcs.push(scope_key);
-    key_pcs.push(component_key);
-    return `${key_pcs.join("_").replace(/\./g, "_")}#${[version4, hash].join("#")}`;
-  }
-  get scope_key() {
-    return this.data?.scope_key;
-  }
-  get component_key() {
-    return this.data?.component_key;
-  }
-  get component_adapter() {
-    return this._component_adapter;
-  }
-  /**
-   * Delegates render logic to the adapter.
-   * @param {object} component_scope
-   * @param {object} [opts={}]
-   * @returns {Promise<*>}
-   */
-  async render(component_scope, opts = {}) {
-    if (!this.component_adapter) {
-      throw new Error(`SmartComponent: adapter missing for ${this.component_key}`);
-    }
-    return await this.component_adapter.render(component_scope, opts);
-  }
-};
-
-// node_modules/obsidian-smart-env/node_modules/smart-components/adapters/_adapter.js
-function parse_component_properties(component_properties = []) {
-  const parts = component_properties.filter(Boolean).map((part) => part.toString());
-  const component_key = parts.pop();
-  const scope_key = parts.length ? parts.join(".") : "global";
-  return { scope_key, component_key };
-}
-async function build_component_data(component_properties, component_module) {
-  const { scope_key, component_key } = parse_component_properties(component_properties);
-  if (!component_key) return null;
-  const render_fn = typeof component_module === "function" ? component_module : component_module?.render;
-  const version4 = typeof render_fn?.version === "number" ? render_fn.version : 0;
-  const hash = await murmur_hash_32_alphanumeric(render_fn.toString());
-  return { scope_key, component_key, version: version4, hash };
-}
-var SmartComponentAdapter = class {
-  constructor(item, component_module) {
-    this.item = item;
-    this.module = component_module;
-    this.item.env.create_env_getter(this);
-  }
-  static should_use_adapter(component_module) {
-    return true;
-  }
-  static async register_component(collection, component_properties, component_module) {
-    if (!this.should_use_adapter(component_module)) return null;
-    const data = await build_component_data(component_properties, component_module);
-    if (!data) return null;
-    const item = await collection.create_or_update({ ...data });
-    if (!item) return null;
-    item._component_module = component_module;
-    item._component_adapter = new this(item, component_module);
-    return item;
-  }
-  /**
-   * Render the component for the provided scope.
-   * @abstract
-   * @param {Object} scope - Render scope from the hosting environment.
-   * @param {Object} [opts] - Optional render options.
-   * @returns {Promise<*>} Rendered output for the component.
-   */
-  async render(scope, opts) {
-    throw new Error("render() not implemented");
-  }
-};
-
-// node_modules/obsidian-smart-env/node_modules/smart-components/adapters/smart_view_component_adapter.js
-var SmartViewComponentAdapter = class extends SmartComponentAdapter {
-  static should_use_adapter(component_module) {
-    return typeof component_module === "function" || typeof component_module?.render === "function";
-  }
-  get smart_view() {
-    if (!this._smart_view) {
-      this._smart_view = this.env.init_module("smart_view");
-    }
-    return this._smart_view;
-  }
-  async render(scope, opts = {}) {
-    const render_fn = typeof this.module === "function" ? this.module : this.module?.render;
-    if (typeof render_fn !== "function") {
-      throw new Error("SmartViewComponentAdapter: render() missing on module");
-    }
-    return await render_fn.call(this.smart_view, scope, opts);
-  }
-};
-
-// node_modules/obsidian-smart-env/node_modules/smart-components/smart_components.js
-function flatten_components_config(config, path = [], acc = []) {
-  if (!config || typeof config !== "object") return acc;
-  Object.entries(config).forEach(([key, value]) => {
-    const next_path = [...path, key];
-    if (!value) return;
-    if (typeof value === "function" || typeof value?.render === "function") {
-      acc.push({ properties: next_path, module: value });
-      return;
-    }
-    if (typeof value === "object") {
-      flatten_components_config(value, next_path, acc);
-    }
-  });
-  return acc;
-}
-var SmartComponents = class extends Collection {
-  static key = "smart_components";
-  static collection_key = "smart_components";
-  collection_key = "smart_components";
-  async init() {
-    await this.load_components_from_config();
-  }
-  get component_adapters() {
-    if (Array.isArray(this.opts?.component_adapters)) {
-      return this.opts.component_adapters;
-    }
-    if (this.opts?.component_adapters && typeof this.opts.component_adapters === "object") {
-      return Object.values(this.opts.component_adapters);
-    }
-    return this.constructor.default_component_adapters || [];
-  }
-  /**
-   * @private
-   * @returns {Promise<void>}
-   */
-  async load_components_from_config() {
-    const records = flatten_components_config(this.env.config?.components || {});
-    for (const record of records) {
-      await this.register_component(record.properties, record.module);
-    }
-  }
-  /**
-   * @private
-   * @param {string[]} component_properties
-   * @param {Object|Function} component_module
-   * @returns {Promise<import('./smart_component.js').SmartComponent|null>}
-   */
-  async register_component(component_properties, component_module) {
-    for (const AdapterClass of this.component_adapters) {
-      const item = await AdapterClass.register_component(this, component_properties, component_module);
-      if (item) return item;
-    }
-    return null;
-  }
-  async render_component(component_key, scope, opts = {}) {
-    const components = this.filter((item) => {
-      if (item.key.startsWith(component_key + "#")) return true;
-      return item.component_key === component_key;
-    }).sort((a, b) => {
-      const a_scope_match = a.scope_key === scope.key ? 1 : 0;
-      const b_scope_match = b.scope_key === scope.key ? 1 : 0;
-      return b_scope_match - a_scope_match;
-    });
-    if (components.length === 0) {
-      throw new Error(`SmartComponents: no component found for key ${component_key}`);
-    }
-    const selected_component = components[0];
-    return await selected_component.render(scope, opts);
-  }
-};
-var smart_components_default = {
-  class: SmartComponents,
-  item_type: SmartComponent,
-  data_adapter: ajson_single_file_default,
-  component_adapters: {
-    SmartViewComponentAdapter
-  }
-};
-
-// node_modules/obsidian-smart-env/node_modules/smart-components/index.js
-var smart_components_default2 = smart_components_default;
-
 // node_modules/obsidian-smart-env/node_modules/smart-contexts/context_item.js
 var ContextItem = class extends CollectionItem {
-  static version = "1.1.0";
+  static version = "1.1.1";
   // special handling because current name_to_collection_key removes "Items" suffix
   /**
    * @returns {string}
@@ -14236,7 +14122,17 @@ var ContextItem = class extends CollectionItem {
    * @returns {boolean}
    */
   get exists() {
-    return this.context_type_adapter.exists;
+    return !this.is_env_excluded && this.context_type_adapter.exists;
+  }
+  /**
+   * Check the source path, not a block key, against current environment exclusions.
+   * Keep this derived so removing an exclusion does not leave a stale missing flag.
+   *
+   * @this {ContextItemThis}
+   * @returns {boolean}
+   */
+  get is_env_excluded() {
+    return this.data.is_external !== true && !!this.data.source_path && this.env.smart_sources?.fs?.is_excluded?.(this.data.source_path) === true;
   }
   /**
    * @this {ContextItemThis}
@@ -14416,12 +14312,14 @@ var BlockContextItemAdapter = class extends ContextItemAdapter {
   }
   /**
    * @this {BlockContextItemAdapterThis}
+   * @param {object} [params={}]
+   * @param {boolean} [params.throw_on_error=false]
    * @returns {Promise<string|Object.<string, *>>}
    */
-  async get_text() {
+  async get_text(params = {}) {
     const block = this.ref;
     if (!block) return { error: "Block not found" };
-    return await block.read();
+    return await block.read(params);
   }
   /**
    * @this {BlockContextItemAdapterThis}
@@ -14489,10 +14387,23 @@ var SourceContextItemAdapter = class extends ContextItemAdapter {
   }
   /**
    * @this {SourceContextItemAdapterThis}
+   * @param {object} [params={}]
+   * @param {boolean} [params.throw_on_error=false]
    * @returns {Promise<string>}
    */
-  async get_text() {
-    return await this.ref?.read() || "MISSING SOURCE";
+  async get_text(params = {}) {
+    if (!this.exists) {
+      if (params.throw_on_error) throw new Error(`Source not found: ${this.item.key}`);
+      return "MISSING SOURCE";
+    }
+    try {
+      const item_text = await this.ref.read({ throw_on_error: true });
+      if (params.throw_on_error && item_text == null) throw new Error(`Unable to read source: ${this.item.key}`);
+      return item_text === null || item_text === void 0 ? "ERROR READING SOURCE" : item_text;
+    } catch (error) {
+      if (params.throw_on_error) throw error;
+      return "ERROR READING SOURCE";
+    }
   }
   /**
    * @this {SourceContextItemAdapterThis}
@@ -14505,7 +14416,7 @@ var SourceContextItemAdapter = class extends ContextItemAdapter {
 };
 
 // node_modules/obsidian-smart-env/node_modules/smart-contexts/utils/image_extension_regex.js
-var image_extension_regex = /\.(png|jpe?g|gif|bmp|webp|ico|mp4)$/i;
+var image_extension_regex = /\.(png|jpe?g|gif|bmp|webp|ico)$/i;
 
 // node_modules/obsidian-smart-env/node_modules/smart-contexts/adapters/context-items/image.js
 var ImageContextItemAdapter = class extends ContextItemAdapter {
@@ -14540,14 +14451,29 @@ var ImageContextItemAdapter = class extends ContextItemAdapter {
   }
   /**
    * @this {ImageContextItemAdapterThis}
+   * @returns {string}
+   */
+  get mime_type() {
+    const source_path = this.item.data?.source_path || this.item.key;
+    return `image/${source_path.split(".").pop().toLowerCase()}`;
+  }
+  /**
+   * @this {ImageContextItemAdapterThis}
+   * @returns {Promise<ArrayBuffer|Uint8Array|null|{error: string}>}
+   */
+  async get_binary() {
+    const source_path = this.item.data?.source_path || this.item.key;
+    return await this.item.env.fs.read_binary(source_path);
+  }
+  /**
+   * @this {ImageContextItemAdapterThis}
    * @returns {Promise<ContextItemMediaResult>}
    */
   async get_base64() {
     const source_path = this.item.data?.source_path || this.item.key;
-    const ext = source_path.split(".").pop().toLowerCase();
     try {
       const base64_data = await this.item.env.fs.read(source_path, "base64");
-      const base64_url = `data:image/${ext};base64,${base64_data}`;
+      const base64_url = `data:${this.mime_type};base64,${base64_data}`;
       return {
         type: "image_url",
         key: this.item.key,
@@ -14595,13 +14521,28 @@ var PdfContextItemAdapter = class extends ContextItemAdapter {
   }
   /**
    * @this {PdfContextItemAdapterThis}
+   * @returns {string}
+   */
+  get mime_type() {
+    return "application/pdf";
+  }
+  /**
+   * @this {PdfContextItemAdapterThis}
+   * @returns {Promise<ArrayBuffer|Uint8Array|null|{error: string}>}
+   */
+  async get_binary() {
+    const source_path = this.item.data?.source_path || this.item.key;
+    return await this.item.env.fs.read_binary(source_path);
+  }
+  /**
+   * @this {PdfContextItemAdapterThis}
    * @returns {Promise<ContextItemMediaResult>}
    */
   async get_base64() {
     const source_path = this.item.data?.source_path || this.item.key;
     try {
       const base64_data = await this.item.env.fs.read(source_path, "base64");
-      const base64_url = `data:application/pdf;base64,${base64_data}`;
+      const base64_url = `data:${this.mime_type};base64,${base64_data}`;
       return {
         type: "pdf_url",
         key: this.item.key,
@@ -14675,7 +14616,7 @@ var ContextItems = class extends Collection {
   async load() {
     console.log("ContextItems: load called");
   }
-  static version = "1.1.0";
+  static version = "1.1.1";
   /**
    * @this {ContextItemsThis}
    * @returns {ContextItemAdapterConstructor[]}
@@ -14754,7 +14695,15 @@ var ContextItems = class extends Collection {
           loaded_items.push(...loaded);
         } else {
           if (!loaded.exists) {
-            this.smart_context.emit_missing_context_item_event(key, "Context item does not exist");
+            const is_env_excluded = loaded.is_env_excluded;
+            this.smart_context.emit_missing_context_item_event(
+              key,
+              is_env_excluded ? "Context item is excluded by Smart Environment settings" : "Context item does not exist",
+              is_env_excluded ? {
+                message: `Context item excluded by Smart Environment settings: ${key}. Review Settings > Smart Environment > Sources, then reopen this context, or remove the item from this context.`,
+                btn_text: "Remove from context"
+              } : {}
+            );
           }
           item_data.size = loaded.size;
           item_data.mtime = loaded.mtime;
@@ -15273,6 +15222,13 @@ var EventLogs2 = class extends EventLogs {
       native_notice_milestone: true
     };
   }
+  pending_events = [];
+  async process_load_queue() {
+    await super.process_load_queue();
+    const pending = this.pending_events;
+    delete this.pending_events;
+    for (const [key, event] of pending || []) this.on_any_event(key, event);
+  }
   get settings_config() {
     return { ...settings_config4 };
   }
@@ -15282,6 +15238,10 @@ var EventLogs2 = class extends EventLogs {
    * @returns {object|null}
    */
   on_any_event(event_key, event = {}) {
+    if (this.pending_events) {
+      if (event_key !== "smart_env:restart_required") this.pending_events.push([event_key, event]);
+      return null;
+    }
     const session_entry = super.on_any_event(event_key, event);
     this.show_native_notice(session_entry, { event_key, event });
     return session_entry;
@@ -15519,9 +15479,24 @@ function set_icon_with_fallback(icon_el, icon_ids) {
 // node_modules/obsidian-smart-env/src/modals/browse_plugins_modal.js
 var import_obsidian7 = require("obsidian");
 var BrowseSmartPlugins = class extends import_obsidian7.Modal {
-  constructor(app2, env) {
+  constructor(app2, env, event_source = "") {
     super(app2);
     this.env = env;
+    this.context_id = /^(.+)-settings$/.exec(event_source)?.[1];
+    const focus_search = () => {
+      const input = this.contentEl.querySelector(".smart-plugins-search input");
+      if (!input) return;
+      if (this.contentEl.querySelector(".smart-plugins-toolbar").hidden) {
+        this.titleEl.querySelector(".smart-plugins-search-button")?.click();
+      }
+      input.focus();
+      input.select();
+      return false;
+    };
+    this.scope.register(["Mod"], "f", focus_search);
+    this.scope.register([], "/", (event) => {
+      if (!event.target?.closest?.("input, textarea, [contenteditable]")) return focus_search();
+    });
   }
   async onOpen() {
     if (this.modalEl?.classList) {
@@ -15533,15 +15508,30 @@ var BrowseSmartPlugins = class extends import_obsidian7.Modal {
       this.modalEl.style.maxWidth = "var(--setting-group-max-width)";
     }
     this.titleEl.setText("Smart Plugins");
+    const icon = (0, import_obsidian7.getIcon)("smart-plugins");
+    if (icon) {
+      icon.classList.add("smart-plugins-title-icon");
+      icon.setAttribute("aria-hidden", "true");
+      this.titleEl.prepend(icon);
+    }
     this.contentEl.empty();
+    this.store_abort?.abort();
+    const controller = new AbortController();
+    this.store_abort = controller;
     const plugin_store = await this.env.smart_components.render_component("smart_plugins_list", this.env, {
-      event_source: "browse_plugins_modal"
+      event_source: "browse_plugins_modal",
+      context_id: this.context_id,
+      close_store: () => this.close(),
+      signal: controller.signal
     });
-    if (plugin_store) {
+    if (plugin_store && !controller.signal.aborted) {
+      const tools = plugin_store.querySelector(".smart-plugins-tools");
+      if (tools) this.titleEl.appendChild(tools);
       this.contentEl.appendChild(plugin_store);
     }
   }
   onClose() {
+    this.store_abort?.abort();
     this.contentEl.empty();
     if (this.modalEl?.classList) {
       this.modalEl.classList.remove("smart-env-pro-plugins-modal");
@@ -15549,6 +15539,7 @@ var BrowseSmartPlugins = class extends import_obsidian7.Modal {
     if (this.modalEl?.style) {
       this.modalEl.style.width = "";
       this.modalEl.style.maxHeight = "";
+      this.modalEl.style.maxWidth = "";
     }
   }
 };
@@ -15640,8 +15631,7 @@ var Model = class extends CollectionItem {
   get instance() {
     if (!this._instance) {
       if (!this.ProviderAdapterClass) {
-        const new_default_model = this.collection.new_model({ provider_key: this.collection.default_provider_key });
-        return new_default_model.instance;
+        throw new Error(`Model provider unavailable: ${this.provider_key}`);
       }
       const Class = this.ProviderAdapterClass;
       this._instance = new Class(this);
@@ -15661,23 +15651,17 @@ var Model = class extends CollectionItem {
     return this.instance.count_tokens(text);
   }
   get api_key() {
-    const secret_api_key = this.secrets?.api_key;
-    if (typeof secret_api_key === "string") {
-      if (secret_api_key.length && this.data.api_key) {
-        console.warn(`[smart-models] Model ${this.key} has api_key in data, but secrets are enabled. Please migrate the api_key to secrets.`);
-      }
-      return secret_api_key;
+    if (this.data.api_key_is_credential_id) {
+      if (!this.data.api_key) return "";
+      return this.env.get_secret_by_id(this.data.api_key) || "";
     }
     return this.data.api_key || "";
   }
   set api_key(api_key) {
-    const value = String(api_key || "");
-    if (this.secrets) {
-      this.secrets.api_key = value;
-      delete this.data.api_key;
-      return;
+    if (this.data.api_key_is_credential_id) {
+      throw new Error("Set the model credential ID through model settings.");
     }
-    this.data.api_key = value;
+    this.data.api_key = String(api_key || "");
   }
   /**
    * Create (or reuse) a proxy around a target settings object so that
@@ -15775,6 +15759,9 @@ var Model = class extends CollectionItem {
         ...model_defaults
       };
     }
+    if (key === "api_key") {
+      delete this.data.provider_models;
+    }
     this.ProviderAdapterClass?.sync_model_data?.(this);
     if (!["api_key", "meta.name"].includes(key)) {
       this.emit_event("model:changed");
@@ -15818,15 +15805,11 @@ var Model = class extends CollectionItem {
             const callback = setting_config.callback || ((value, setting) => {
               return model.model_changed(setting_key, value, setting);
             });
-            return [
-              setting_key,
-              {
-                ...setting_config,
-                ...setting_key === "api_key" ? { secret: true } : {},
-                // TEMP: should add property direct in settings_config
-                callback
-              }
-            ];
+            const config = {
+              ...setting_config,
+              callback
+            };
+            return [setting_key, config];
           }
         )
       )
@@ -15846,17 +15829,6 @@ var Model = class extends CollectionItem {
   get settings() {
     return this.create_settings_proxy(this.data);
   }
-  /**
-   * Secure storage for sensitive information (like API keys) for this model.
-   * @returns {Object} Proxied view of this.collection.secrets[this.key].
-   */
-  get secrets() {
-    if (!this.collection.secrets) return;
-    if (!this.collection.secrets[this.key]) {
-      this.collection.secrets[this.key] = {};
-    }
-    return this.collection.secrets[this.key];
-  }
   get model_key() {
     return this.data.model_key;
   }
@@ -15874,14 +15846,35 @@ var Models = class extends Collection {
   // replace in subclass
   new_model(data = {}) {
     if (!data.provider_key) throw new Error("provider_key is required to create a new model");
-    const existing_from_provider = this.filter((m) => m.provider_key === data.provider_key).sort((a, b) => b.data.created_at - a.data.created_at)[0];
-    const api_key = data.api_key || existing_from_provider?.api_key || "";
-    delete data.api_key;
-    const item = new this.item_type(this.env, {
-      ...data
-    });
+    const model_data = { ...data };
+    const provider_config = this.env_config.providers?.[model_data.provider_key] || {};
+    if (!provider_config.class) {
+      throw new Error(`Model provider unavailable: ${model_data.provider_key}`);
+    }
+    const uses_api_key = Boolean(provider_config.settings_config?.api_key);
+    const uses_credential_id = Boolean(
+      this.env_config.api_key_is_credential_id && uses_api_key
+    );
+    const existing_from_provider = this.filter((model) => {
+      if (model.provider_key !== model_data.provider_key) return false;
+      if (!uses_credential_id) return true;
+      return model.data.api_key_is_credential_id && model.data.api_key;
+    }).sort((a, b) => b.data.created_at - a.data.created_at)[0];
+    let legacy_api_key = "";
+    if (uses_credential_id) {
+      model_data.api_key_is_credential_id = true;
+      model_data.api_key = model_data.api_key || existing_from_provider?.data.api_key || "";
+    } else if (uses_api_key) {
+      legacy_api_key = model_data.api_key || existing_from_provider?.api_key || "";
+      delete model_data.api_key;
+    } else {
+      delete model_data.api_key;
+      delete model_data.api_key_is_credential_id;
+      delete model_data.secret_source_key;
+    }
+    const item = new this.item_type(this.env, model_data);
     this.set(item);
-    if (api_key) item.api_key = api_key;
+    if (legacy_api_key) item.api_key = legacy_api_key;
     this.emit_event("model:changed");
     item.queue_save();
     return item;
@@ -15895,7 +15888,7 @@ var Models = class extends Collection {
     throw new Error("default_provider_key not implemented");
   }
   get default_model_key() {
-    const should_update_default = !this.settings.default_model_key || !this.get(this.settings.default_model_key) || this.get(this.settings.default_model_key).deleted;
+    const should_update_default = !this.settings.default_model_key || this.get(this.settings.default_model_key)?.deleted;
     if (should_update_default) {
       const existing = this.filter((m) => !m.deleted).sort((a, b) => b.data.created_at - a.data.created_at)[0];
       if (existing) {
@@ -16010,29 +16003,28 @@ var embedding_models_default = embedding_models_collection;
 embedding_models_default.providers = {
   transformers: transformers_v4_worker_default2
 };
+embedding_models_default.api_key_is_credential_id = true;
 var embedding_models_default2 = embedding_models_default;
 
 // node_modules/obsidian-smart-env/src/items/lookup_list.js
 var LookupList = class extends CollectionItem {
   static key = "lookup_list";
+  /** @type {import('jsbrains/smart-types').LookupResult[]|null} Final displayed results; session-only, never item data. */
+  results = null;
   static get defaults() {
     return { data: {} };
   }
-  async pre_process(params) {
+  async get_results(params = {}) {
     if (typeof this.actions.lookup_list_pre_process === "function") {
       await this.actions.lookup_list_pre_process(params);
     }
-  }
-  async get_results(params = {}) {
-    await this.pre_process(params);
     if (this.env.log_perf) this.start_ms = Date.now();
-    let results = this.filter_and_score(params);
+    const results = this.filter_and_score(params);
     if (this.env.log_perf) {
       this.end_ms = Date.now();
       console.log(`filter_and_score(${params.score_algo_key}) took ${this.end_ms - this.start_ms} ms (Date.now)`);
     }
-    if (this.should_post_process) results = await this.post_process(results, params);
-    this.emit_event("lookup:get_results", { query: params.query });
+    this.emit_event("lookup:get_results", { query: params.query ?? this.data.query });
     return results;
   }
   filter_and_score(params = {}) {
@@ -16059,12 +16051,6 @@ var LookupList = class extends CollectionItem {
     }
     return results;
   }
-  async post_process(results, params = {}) {
-    return results;
-  }
-  get should_post_process() {
-    return this.settings.lookup_post_process && this.settings.lookup_post_process !== "none";
-  }
   // for compatibility with v3 connections list item
   get item() {
     return this;
@@ -16073,19 +16059,6 @@ var LookupList = class extends CollectionItem {
 
 // node_modules/obsidian-smart-env/src/collections/lookup_lists.js
 var settings_config6 = {
-  get_results_action_key: {
-    name: "Lookup retrieval strategy",
-    type: "dropdown",
-    description: "Choose the action used to retrieve and rank Lookup results.",
-    options_callback: (scope) => {
-      return Object.entries(scope.env.config.actions).filter(([action_key]) => {
-        return action_key === "lookup_list_get_results" || action_key.startsWith("lookup_list_get_results_");
-      }).map(([value, action]) => ({
-        value,
-        name: action.display_name || value
-      }));
-    }
-  },
   results_collection_key: {
     name: "Lookup results type",
     type: "dropdown",
@@ -16106,26 +16079,31 @@ var settings_config6 = {
 var LookupLists = class extends Collection {
   static get default_settings() {
     return {
-      get_results_action_key: "lookup_list_get_results",
       results_collection_key: "smart_blocks",
-      score_algo_key: "similarity",
       results_limit: 20
     };
   }
   static version = 0.01;
-  new_item({ query, filter }) {
-    if (!query || typeof query !== "string" || !query.trim()) {
+  new_lookup_list({ query, hypothetical_document, results_collection_key, filter }) {
+    if (query !== void 0 && (typeof query !== "string" || !query.trim())) {
       throw new Error("LookupLists.new_item requires a non-empty query string.");
     }
+    if (query === void 0 && !hypothetical_document) {
+      throw new Error("LookupLists.new_lookup_list requires query or hypothetical_document.");
+    }
     const date = format_ymd(/* @__PURE__ */ new Date());
-    const hash = murmur_hash_32_alphanumeric(query);
-    const key = `${date}+${hash}`;
-    if (this.items[key]) return this.items[key];
-    const list = new this.item_type(this.env, {
+    const identity = query ?? JSON.stringify([results_collection_key, hypothetical_document.path, hypothetical_document.content]);
+    const hash = murmur_hash_32_alphanumeric(identity);
+    const key = `${date}+${query === void 0 ? "hyde-" : ""}${hash}`;
+    return new this.item_type(this.env, {
       key,
-      query,
+      ...query === void 0 ? {} : { query },
       filter
     });
+  }
+  new_item(params) {
+    const list = this.new_lookup_list(params);
+    if (this.items[list.key]) return this.items[list.key];
     this.set(list);
     return list;
   }
@@ -16416,19 +16394,22 @@ var BlockContentAdapter = class {
 
 // node_modules/obsidian-smart-env/node_modules/smart-blocks/adapters/markdown_block.js
 var MarkdownBlockContentAdapter = class extends BlockContentAdapter {
-  static embed_input_action_key = "block_get_embed_input_markdown";
+  static embed_input_action_key = "block_markdown_get_embed_input";
   get embed_input_action_key() {
     return this.constructor.embed_input_action_key;
   }
   /**
    * Read the content of the block.
    * @async
+   * @param {object} [params={}]
+   * @param {boolean} [params.throw_on_error=false]
    * @returns {Promise<string>} The block content as a string.
    * @throws {Error} If the block cannot be found.
    */
-  async read() {
-    const source_content = await this.item.source?.read();
+  async read(params = {}) {
+    const source_content = await this.item.source?.read(params);
     if (!source_content) {
+      if (params.throw_on_error) throw new Error(`BLOCK NOT FOUND: ${this.item.key} has no source content.`);
       console.warn(`BLOCK NOT FOUND: ${this.item.key} has no source content.`);
       return "";
     }
@@ -16959,7 +16940,7 @@ var remove_context_item_data = (context_items, key) => {
   return true;
 };
 var SmartContext = class extends CollectionItem {
-  static version = "2.0.3";
+  static version = "2.0.4";
   constructor(env, data = null) {
     super(env, data);
     if (migrate_legacy_context_item_exclusions(this.data).length) {
@@ -16978,6 +16959,8 @@ var SmartContext = class extends CollectionItem {
     return {
       data: {
         key: "",
+        description: "",
+        usage_ct: 0,
         context_items: {},
         exclusions: {},
         context_opts: {}
@@ -16993,6 +16976,17 @@ var SmartContext = class extends CollectionItem {
   queue_save() {
     super.queue_save();
     this.collection.queue_save();
+  }
+  /**
+   * Record a successful retrieval or clipboard copy and persist both usage fields.
+   *
+   * @this {SmartContextThis}
+   * @returns {void}
+   */
+  record_usage() {
+    this.data.usage_ct = (this.data.usage_ct ?? 0) + 1;
+    this.data.last_used_at = Date.now();
+    this.queue_save();
   }
   /**
    * add_item
@@ -17177,11 +17171,12 @@ var SmartContext = class extends CollectionItem {
   /**
    * @this {SmartContextThis}
    * @param {Object.<string, *>} [params={}]
+   * @param {ContextItemInstance[]} [params.context_items] - Optional resolved snapshot.
    * @returns {Promise<string>}
    */
   async get_text(params = {}) {
     const segments = [];
-    const context_items = this.context_items.filter(params.filter).sort((a, b) => a.data.d - b.data.d);
+    const context_items = (params.context_items ? params.context_items.filter((item) => !params.filter || (typeof params.filter === "function" ? params.filter(item) : item.filter(params.filter))) : this.context_items.filter(params.filter)).sort((a, b) => a.data.d - b.data.d);
     console.log("get_text context_items", context_items);
     for (const item of context_items) {
       if (item.is_media) continue;
@@ -17331,7 +17326,9 @@ var SmartContexts = class extends Collection {
    * @returns {*}
    */
   get_named_context(name) {
-    return this.filter((ctx) => ctx.data?.name === name)[0];
+    if (typeof name !== "string" || !name.trim()) return null;
+    const lower_case_name = name.toLowerCase();
+    return this.filter((ctx) => ctx.data?.name?.toLowerCase() === lower_case_name)[0];
   }
   async process_load_queue() {
     await super.process_load_queue();
@@ -17400,6 +17397,13 @@ function normalize_remove_targets(target_paths = [], params = {}) {
       norm_key: normalize_remove_path(normalized_path),
       folder: target?.folder === true || params.folder === true
     };
+    const duplicate_target = targets.find((existing_target) => {
+      return existing_target.norm_key === next_target.norm_key;
+    });
+    if (duplicate_target) {
+      duplicate_target.folder = duplicate_target.folder || next_target.folder;
+      return;
+    }
     for (const existing_target of targets) {
       if (item_matches_remove_path(next_target.norm_key, existing_target.norm_key)) return;
     }
@@ -18064,7 +18068,7 @@ function render2(env, params = {}) {
 }
 
 // node_modules/obsidian-smart-env/src/components/env_stats.css
-var env_stats_default = ".smart-env-stats-modal {\n  width: min(980px, 94vw);\n  max-height: min(880px, 92vh);\n}\n\n.smart-env-stats-modal .modal-content {\n  padding: var(--size-4-3) var(--size-4-4) var(--size-4-4);\n}\n\n.smart-env-stats {\n  --smart-env-stats-card-radius: calc(var(--radius-m) + var(--size-2-2));\n  --smart-env-stats-surface: color-mix(\n    in srgb,\n    var(--background-primary) 92%,\n    var(--background-secondary)\n  );\n\n  display: flex;\n  flex-direction: column;\n  gap: var(--size-4-4);\n  min-width: 0;\n  color: var(--text-normal);\n  font-family: var(--font-interface);\n  user-select: text;\n}\n\n.smart-env-stats button,\n.smart-env-stats input,\n.smart-env-stats select {\n  font: inherit;\n}\n\n.smart-env-stats__header,\n.smart-env-stats__section-heading,\n.smart-env-stats__collection-header {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: var(--size-4-3);\n}\n\n.smart-env-stats__heading {\n  min-width: 0;\n}\n\n.smart-env-stats__eyebrow {\n  margin-bottom: var(--size-2-1);\n  color: var(--text-muted);\n  font-size: var(--font-ui-smaller);\n  letter-spacing: 0.08em;\n  text-transform: uppercase;\n}\n\n.smart-env-stats__title {\n  margin: 0;\n  font-size: var(--h2-size);\n  line-height: 1.15;\n}\n\n.smart-env-stats__status,\n.smart-env-stats__optimization-status,\n.smart-env-stats__section-heading p,\n.smart-env-stats__collection-state,\n.smart-env-stats__collection-footer,\n.smart-env-stats__metric-detail,\n.smart-env-stats__footer {\n  color: var(--text-muted);\n  font-size: var(--font-ui-small);\n  line-height: 1.35;\n}\n\n.smart-env-stats__status {\n  min-height: 1.35em;\n  margin: var(--size-2-2) 0 0;\n  font-variant-numeric: tabular-nums;\n}\n\n.smart-env-stats__refresh,\n.smart-env-stats__optimize {\n  flex: 0 0 auto;\n  min-width: 96px;\n}\n\n.smart-env-stats__refresh:focus-visible {\n  outline: 2px solid var(--color-accent);\n  outline-offset: 2px;\n}\n\n.smart-env-stats__summary,\n.smart-env-stats__memory-grid {\n  display: grid;\n  grid-template-columns: repeat(4, minmax(0, 1fr));\n  gap: var(--size-4-2);\n}\n\n.smart-env-stats__memory-grid {\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n}\n\n.smart-env-stats__metric,\n.smart-env-stats__collection {\n  border: 1px solid var(--background-modifier-border);\n  background: var(--smart-env-stats-surface);\n  box-shadow: var(--shadow-xs);\n}\n\n.smart-env-stats__metric {\n  min-width: 0;\n  padding: var(--size-4-3);\n  border-radius: var(--smart-env-stats-card-radius);\n}\n\n.smart-env-stats__metric[data-attention] {\n  border-color: color-mix(in srgb, var(--color-orange) 45%, var(--background-modifier-border));\n  background: color-mix(in srgb, var(--color-orange) 7%, var(--smart-env-stats-surface));\n}\n\n.smart-env-stats__metric-label {\n  color: var(--text-muted);\n  font-size: var(--font-ui-smaller);\n  font-weight: var(--font-semibold);\n  letter-spacing: 0.02em;\n}\n\n.smart-env-stats__metric-value {\n  margin-top: var(--size-2-2);\n  overflow: hidden;\n  color: var(--text-normal);\n  font-size: clamp(1.25rem, 3vw, 1.65rem);\n  font-variant-numeric: tabular-nums;\n  font-weight: var(--font-semibold);\n  letter-spacing: -0.025em;\n  line-height: 1.1;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.smart-env-stats__metric-detail {\n  min-height: 1.35em;\n  margin-top: var(--size-2-2);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.smart-env-stats__section {\n  display: flex;\n  flex-direction: column;\n  gap: var(--size-4-3);\n}\n\n.smart-env-stats__section-heading h3,\n.smart-env-stats__collection-header h4 {\n  margin: 0;\n  line-height: 1.2;\n}\n\n.smart-env-stats__section-heading p {\n  margin: var(--size-2-2) 0 0;\n}\n\n.smart-env-stats__memory-section,\n.smart-env-stats__optimization {\n  padding: var(--size-4-3);\n  border: 1px solid var(--background-modifier-border);\n  border-radius: var(--smart-env-stats-card-radius);\n  background: color-mix(in srgb, var(--background-secondary) 58%, transparent);\n}\n\n.smart-env-stats__optimization-status {\n  min-height: 1.35em;\n  margin: 0;\n  font-variant-numeric: tabular-nums;\n}\n\n.smart-env-stats__optimization-confirm[hidden] {\n  display: none;\n}\n\n.smart-env-stats__optimization-confirm {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: var(--size-4-3);\n  padding: var(--size-4-2) var(--size-4-3);\n  border: 1px solid color-mix(in srgb, var(--color-orange) 55%, var(--background-modifier-border));\n  border-radius: var(--radius-m);\n  background: color-mix(in srgb, var(--color-orange) 8%, var(--background-primary));\n  font-size: var(--font-ui-small);\n  line-height: 1.4;\n}\n\n.smart-env-stats__optimization-confirm p {\n  margin: 0;\n}\n\n.smart-env-stats__optimization-confirm-actions {\n  display: flex;\n  flex: 0 0 auto;\n  gap: var(--size-4-2);\n}\n\n.smart-env-stats__memory-utilization {\n  flex: 0 0 auto;\n  padding: var(--size-2-2) var(--size-4-2);\n  border: 1px solid var(--background-modifier-border);\n  border-radius: 999px;\n  background: var(--background-primary);\n  color: var(--text-muted);\n  font-size: var(--font-ui-smaller);\n  font-variant-numeric: tabular-nums;\n  white-space: nowrap;\n}\n\n.smart-env-stats__collections {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: var(--size-4-3);\n}\n\n.smart-env-stats__collection {\n  position: relative;\n  min-width: 0;\n  padding: var(--size-4-3);\n  overflow: hidden;\n  border-radius: var(--smart-env-stats-card-radius);\n}\n\n.smart-env-stats__collection::before {\n  position: absolute;\n  inset: 0 auto 0 0;\n  width: 3px;\n  background: var(--smart-env-stats-tone, var(--text-faint));\n  content: '';\n}\n\n.smart-env-stats__collection[data-tone='loading'] {\n  --smart-env-stats-tone: var(--color-accent);\n}\n\n.smart-env-stats__collection[data-tone='success'] {\n  --smart-env-stats-tone: var(--color-green);\n}\n\n.smart-env-stats__collection[data-tone='attention'] {\n  --smart-env-stats-tone: var(--color-orange);\n}\n\n.smart-env-stats__collection[data-tone='warning'] {\n  --smart-env-stats-tone: var(--color-yellow);\n}\n\n.smart-env-stats__collection[data-tone='muted'] {\n  --smart-env-stats-tone: var(--text-faint);\n  opacity: 0.78;\n}\n\n.smart-env-stats__collection-header h4 {\n  font-size: var(--font-ui-medium);\n}\n\n.smart-env-stats__collection-state {\n  margin-top: var(--size-2-2);\n  font-variant-numeric: tabular-nums;\n}\n\n.smart-env-stats__coverage-value {\n  flex: 0 0 auto;\n  color: var(--text-normal);\n  font-size: var(--font-ui-small);\n  font-variant-numeric: tabular-nums;\n  font-weight: var(--font-semibold);\n  text-align: right;\n}\n\n.smart-env-stats__progress {\n  height: 7px;\n  margin: var(--size-4-3) 0;\n  overflow: hidden;\n  border: 1px solid var(--background-modifier-border);\n  border-radius: 999px;\n  background: var(--background-secondary);\n}\n\n.smart-env-stats__progress-fill {\n  width: 0;\n  height: 100%;\n  border-radius: inherit;\n  background: var(--smart-env-stats-tone, var(--color-accent));\n  transition: width 140ms ease;\n}\n\n.smart-env-stats__collection-grid {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: var(--size-4-2);\n}\n\n.smart-env-stats__collection-value {\n  min-width: 0;\n  padding: var(--size-4-2);\n  border: 0;\n  border-radius: var(--radius-m);\n  background: color-mix(in srgb, var(--background-secondary) 65%, transparent);\n  color: inherit;\n  font: inherit;\n  text-align: left;\n}\n\n.smart-env-stats button.smart-env-stats__collection-value {\n  -webkit-appearance: none;\n  appearance: none;\n  display: block;\n  align-self: stretch;\n  width: 100%;\n  height: auto;\n  min-height: 0;\n  margin: 0;\n  padding: var(--size-4-2);\n  border: 0;\n  border-radius: var(--radius-m);\n  background: color-mix(in srgb, var(--background-secondary) 65%, transparent);\n  box-shadow: none;\n  color: inherit;\n  cursor: pointer;\n  line-height: normal;\n  text-align: left;\n  white-space: normal;\n  transition: background-color 120ms ease, box-shadow 120ms ease;\n}\n\n.smart-env-stats button.smart-env-stats__collection-value:not(:disabled):hover {\n  background: color-mix(in srgb, var(--background-modifier-hover) 75%, transparent);\n  box-shadow: inset 0 0 0 1px var(--interactive-accent);\n}\n\n.smart-env-stats button.smart-env-stats__collection-value[data-selected] {\n  background: color-mix(in srgb, var(--interactive-accent) 12%, var(--background-secondary));\n  box-shadow: inset 0 0 0 1px var(--interactive-accent);\n}\n\n.smart-env-stats button.smart-env-stats__collection-value[data-inspect-status='unexpected'][data-selected] {\n  background: color-mix(in srgb, var(--color-yellow) 10%, var(--background-secondary));\n  box-shadow: inset 0 0 0 1px var(--color-yellow);\n}\n\n.smart-env-stats button.smart-env-stats__collection-value:focus-visible {\n  outline: 2px solid var(--interactive-accent);\n  outline-offset: 2px;\n}\n\n.smart-env-stats button.smart-env-stats__collection-value:disabled {\n  cursor: default;\n  opacity: 1;\n}\n\n.smart-env-stats__collection-value-heading {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: var(--size-2-2);\n  min-width: 0;\n}\n\n.smart-env-stats__collection-value-label,\n.smart-env-stats__collection-value strong {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.smart-env-stats__collection-value-label {\n  color: var(--text-muted);\n  font-size: var(--font-ui-smaller);\n}\n\n.smart-env-stats__inspect-label {\n  display: none;\n  flex: 0 0 auto;\n  color: var(--text-accent);\n  font-size: var(--font-ui-smaller);\n  font-weight: var(--font-semibold);\n}\n\n.smart-env-stats button.smart-env-stats__collection-value[data-has-items] .smart-env-stats__inspect-label {\n  display: inline;\n}\n\n.smart-env-stats button.smart-env-stats__collection-value[data-inspect-status='unexpected'] .smart-env-stats__inspect-label {\n  color: var(--color-yellow);\n}\n\n.smart-env-stats__collection-value strong {\n  display: block;\n  margin-top: var(--size-2-1);\n  font-variant-numeric: tabular-nums;\n  font-weight: var(--font-semibold);\n}\n\n.smart-env-stats__collection-footer {\n  min-height: 1.35em;\n  margin-top: var(--size-4-2);\n  font-variant-numeric: tabular-nums;\n}\n\n.smart-env-stats__inspector[hidden] {\n  display: none;\n}\n\n.smart-env-stats__inspector {\n  --smart-env-stats-inspector-tone: var(--text-accent);\n\n  position: relative;\n  min-width: 0;\n  padding: var(--size-4-3);\n  border: 1px solid var(--background-modifier-border);\n  border-radius: var(--smart-env-stats-card-radius);\n  background: color-mix(in srgb, var(--background-secondary) 55%, transparent);\n}\n\n.smart-env-stats__inspector::before {\n  position: absolute;\n  inset: 0 auto 0 0;\n  width: 3px;\n  border-radius: var(--smart-env-stats-card-radius) 0 0 var(--smart-env-stats-card-radius);\n  background: var(--smart-env-stats-inspector-tone);\n  content: '';\n}\n\n.smart-env-stats__inspector[data-status='unexpected'] {\n  --smart-env-stats-inspector-tone: var(--color-yellow);\n}\n\n.smart-env-stats__inspector[data-error] {\n  --smart-env-stats-inspector-tone: var(--text-error);\n}\n\n.smart-env-stats__inspector-header {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: var(--size-4-3);\n}\n\n.smart-env-stats__inspector-heading {\n  min-width: 0;\n}\n\n.smart-env-stats__inspector-eyebrow {\n  margin-bottom: var(--size-2-1);\n  color: var(--smart-env-stats-inspector-tone);\n  font-size: var(--font-ui-smaller);\n  font-weight: var(--font-semibold);\n  letter-spacing: 0.06em;\n  text-transform: uppercase;\n}\n\n.smart-env-stats__inspector-heading h4 {\n  margin: 0;\n  font-size: var(--font-ui-medium);\n}\n\n.smart-env-stats__inspector-heading p {\n  max-width: 72ch;\n  margin: var(--size-2-2) 0 0;\n  color: var(--text-muted);\n  font-size: var(--font-ui-small);\n  line-height: 1.4;\n}\n\n.smart-env-stats__inspector-toolbar {\n  position: sticky;\n  top: var(--size-4-2);\n  z-index: 2;\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) minmax(180px, 240px);\n  gap: var(--size-4-2);\n  margin: var(--size-4-3) 0;\n  padding: var(--size-4-2);\n  border: 1px solid var(--background-modifier-border);\n  border-radius: var(--radius-m);\n  background: var(--background-primary);\n  box-shadow: var(--shadow-xs);\n}\n\n.smart-env-stats__inspector-field {\n  display: grid;\n  grid-template-columns: auto minmax(0, 1fr);\n  align-items: center;\n  gap: var(--size-4-2);\n  min-width: 0;\n  color: var(--text-muted);\n  font-size: var(--font-ui-small);\n  font-weight: var(--font-semibold);\n}\n\n.smart-env-stats__inspector-field input,\n.smart-env-stats__inspector-field select {\n  width: 100%;\n  min-width: 0;\n}\n\n.smart-env-stats__inspector-status {\n  min-height: 1.4em;\n  margin-bottom: var(--size-4-2);\n  color: var(--text-muted);\n  font-size: var(--font-ui-small);\n  font-variant-numeric: tabular-nums;\n}\n\n.smart-env-stats__inspector-list {\n  display: flex;\n  flex-direction: column;\n  gap: var(--size-4-2);\n  min-width: 0;\n}\n\n.smart-env-stats__inspector-record {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: var(--size-4-3);\n  min-width: 0;\n  padding: var(--size-4-3);\n  border: 1px solid var(--background-modifier-border);\n  border-left: 3px solid var(--text-faint);\n  border-radius: var(--radius-m);\n  background: var(--smart-env-stats-surface);\n}\n\n.smart-env-stats__inspector-record[data-tone='unexpected'] {\n  border-left-color: var(--color-yellow);\n}\n\n.smart-env-stats__inspector-record-identity {\n  min-width: 0;\n}\n\n.smart-env-stats__inspector-record h5 {\n  margin: 0;\n  overflow-wrap: anywhere;\n  font-size: var(--font-ui-small);\n  line-height: 1.35;\n}\n\n.smart-env-stats__inspector-record-metadata {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: var(--size-2-2) var(--size-4-2);\n  margin-top: var(--size-2-2);\n  color: var(--text-muted);\n  font-size: var(--font-ui-smaller);\n  font-variant-numeric: tabular-nums;\n}\n\n.smart-env-stats__inspector-badge {\n  display: inline-flex;\n  align-items: center;\n  min-height: 22px;\n  padding: 0 var(--size-4-2);\n  border: 1px solid var(--background-modifier-border);\n  border-radius: 999px;\n  background: var(--background-primary);\n  color: var(--text-muted);\n  font-weight: var(--font-semibold);\n  white-space: nowrap;\n}\n\n.smart-env-stats__inspector-badge[data-tone='unexpected'] {\n  border-color: var(--color-yellow);\n  color: var(--text-warning);\n}\n\n.smart-env-stats__inspector-record-reason {\n  margin: var(--size-2-2) 0 0;\n  color: var(--text-muted);\n  font-size: var(--font-ui-small);\n  line-height: 1.4;\n}\n\n.smart-env-stats__inspector-record-reason strong {\n  color: var(--text-normal);\n}\n\n.smart-env-stats__inspector-record > button {\n  flex: 0 0 auto;\n}\n\n.smart-env-stats__inspector-loading,\n.smart-env-stats__inspector-empty,\n.smart-env-stats__inspector-error {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: var(--size-4-2);\n  min-height: 96px;\n  padding: var(--size-4-4);\n  border: 1px dashed var(--background-modifier-border);\n  border-radius: var(--radius-m);\n  color: var(--text-muted);\n  text-align: center;\n}\n\n.smart-env-stats__inspector-error {\n  color: var(--text-error);\n}\n\n.smart-env-stats__inspector-spinner {\n  width: 16px;\n  height: 16px;\n  border: 2px solid var(--background-modifier-border);\n  border-top-color: var(--interactive-accent);\n  border-radius: 50%;\n  animation: smart-env-stats-spin 0.8s linear infinite;\n}\n\n.smart-env-stats__inspector-load-more {\n  display: block;\n  margin: var(--size-4-3) auto 0;\n}\n\n.smart-env-stats__inspector-load-more[hidden] {\n  display: none;\n}\n\n@keyframes smart-env-stats-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.smart-env-stats__footer {\n  min-height: 1.35em;\n  padding-top: var(--size-4-2);\n  border-top: 1px solid var(--background-modifier-border);\n  font-variant-numeric: tabular-nums;\n  text-align: right;\n}\n\n.smart-env-stats[aria-busy='true'] .smart-env-stats__refresh {\n  cursor: progress;\n}\n\n@media (max-width: 760px) {\n  .smart-env-stats__summary,\n  .smart-env-stats__memory-grid,\n  .smart-env-stats__collections {\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n  }\n\n  .smart-env-stats__collection-grid {\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n  }\n\n  .smart-env-stats__inspector-toolbar {\n    grid-template-columns: 1fr;\n  }\n}\n\n@media (max-width: 480px) {\n  .smart-env-stats__header,\n  .smart-env-stats__section-heading,\n  .smart-env-stats__inspector-header,\n  .smart-env-stats__inspector-record {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .smart-env-stats__refresh,\n  .smart-env-stats__optimize {\n    align-self: flex-start;\n  }\n\n  .smart-env-stats__optimization-confirm {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .smart-env-stats__optimization-confirm-actions {\n    flex-wrap: wrap;\n  }\n\n  .smart-env-stats__inspector-field {\n    grid-template-columns: 1fr;\n    gap: var(--size-2-2);\n  }\n\n  .smart-env-stats__inspector-record > button {\n    align-self: flex-start;\n  }\n\n  .smart-env-stats__summary,\n  .smart-env-stats__memory-grid,\n  .smart-env-stats__collections {\n    grid-template-columns: 1fr;\n  }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .smart-env-stats__progress-fill,\n  button.smart-env-stats__collection-value {\n    transition: none;\n  }\n\n  .smart-env-stats__inspector-spinner {\n    animation: none;\n  }\n}\n";
+var env_stats_default = ".smart-env-stats-modal {\n  width: min(980px, 94vw);\n  max-height: min(880px, 92vh);\n}\n\n.smart-env-stats-modal .modal-content {\n  padding: var(--size-4-3) var(--size-4-4) var(--size-4-4);\n}\n\n.smart-env-stats {\n  --smart-env-stats-card-radius: calc(var(--radius-m) + var(--size-2-2));\n  --smart-env-stats-surface: color-mix(\n    in srgb,\n    var(--background-primary) 92%,\n    var(--background-secondary)\n  );\n\n  display: flex;\n  flex-direction: column;\n  gap: var(--size-4-4);\n  min-width: 0;\n  color: var(--text-normal);\n  font-family: var(--font-interface);\n  user-select: text;\n}\n\n.smart-env-stats button,\n.smart-env-stats input,\n.smart-env-stats select {\n  font: inherit;\n}\n\n.smart-env-stats__header,\n.smart-env-stats__section-heading,\n.smart-env-stats__collection-header {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: var(--size-4-3);\n}\n\n.smart-env-stats__heading {\n  min-width: 0;\n}\n\n.smart-env-stats__eyebrow {\n  margin-bottom: var(--size-2-1);\n  color: var(--text-muted);\n  font-size: var(--font-ui-smaller);\n  letter-spacing: 0.08em;\n  text-transform: uppercase;\n}\n\n.smart-env-stats__title {\n  margin: 0;\n  font-size: var(--h2-size);\n  line-height: 1.15;\n}\n\n.smart-env-stats__status,\n.smart-env-stats__integrity-status,\n.smart-env-stats__optimization-status,\n.smart-env-stats__section-heading p,\n.smart-env-stats__collection-state,\n.smart-env-stats__collection-footer,\n.smart-env-stats__metric-detail,\n.smart-env-stats__footer {\n  color: var(--text-muted);\n  font-size: var(--font-ui-small);\n  line-height: 1.35;\n}\n\n.smart-env-stats__status {\n  min-height: 1.35em;\n  margin: var(--size-2-2) 0 0;\n  font-variant-numeric: tabular-nums;\n}\n\n.smart-env-stats__refresh,\n.smart-env-stats__optimize {\n  flex: 0 0 auto;\n  min-width: 96px;\n}\n\n.smart-env-stats__refresh:focus-visible {\n  outline: 2px solid var(--color-accent);\n  outline-offset: 2px;\n}\n\n.smart-env-stats__summary,\n.smart-env-stats__memory-grid {\n  display: grid;\n  grid-template-columns: repeat(4, minmax(0, 1fr));\n  gap: var(--size-4-2);\n}\n\n.smart-env-stats__memory-grid {\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n}\n\n.smart-env-stats__metric,\n.smart-env-stats__collection {\n  border: 1px solid var(--background-modifier-border);\n  background: var(--smart-env-stats-surface);\n  box-shadow: var(--shadow-xs);\n}\n\n.smart-env-stats__metric {\n  min-width: 0;\n  padding: var(--size-4-3);\n  border-radius: var(--smart-env-stats-card-radius);\n}\n\n.smart-env-stats__metric[data-attention] {\n  border-color: color-mix(in srgb, var(--color-orange) 45%, var(--background-modifier-border));\n  background: color-mix(in srgb, var(--color-orange) 7%, var(--smart-env-stats-surface));\n}\n\n.smart-env-stats__metric-label {\n  color: var(--text-muted);\n  font-size: var(--font-ui-smaller);\n  font-weight: var(--font-semibold);\n  letter-spacing: 0.02em;\n}\n\n.smart-env-stats__metric-value {\n  margin-top: var(--size-2-2);\n  overflow: hidden;\n  color: var(--text-normal);\n  font-size: clamp(1.25rem, 3vw, 1.65rem);\n  font-variant-numeric: tabular-nums;\n  font-weight: var(--font-semibold);\n  letter-spacing: -0.025em;\n  line-height: 1.1;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.smart-env-stats__metric-detail {\n  min-height: 1.35em;\n  margin-top: var(--size-2-2);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.smart-env-stats__section {\n  display: flex;\n  flex-direction: column;\n  gap: var(--size-4-3);\n}\n\n.smart-env-stats__section-heading h3,\n.smart-env-stats__collection-header h4 {\n  margin: 0;\n  line-height: 1.2;\n}\n\n.smart-env-stats__section-heading p {\n  margin: var(--size-2-2) 0 0;\n}\n\n.smart-env-stats__memory-section,\n.smart-env-stats__integrity,\n.smart-env-stats__optimization {\n  padding: var(--size-4-3);\n  border: 1px solid var(--background-modifier-border);\n  border-radius: var(--smart-env-stats-card-radius);\n  background: color-mix(in srgb, var(--background-secondary) 58%, transparent);\n}\n\n.smart-env-stats__integrity-status,\n.smart-env-stats__optimization-status {\n  min-height: 1.35em;\n  margin: 0;\n  font-variant-numeric: tabular-nums;\n}\n\n.smart-env-stats__optimization-confirm[hidden] {\n  display: none;\n}\n\n.smart-env-stats__optimization-confirm {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: var(--size-4-3);\n  padding: var(--size-4-2) var(--size-4-3);\n  border: 1px solid color-mix(in srgb, var(--color-orange) 55%, var(--background-modifier-border));\n  border-radius: var(--radius-m);\n  background: color-mix(in srgb, var(--color-orange) 8%, var(--background-primary));\n  font-size: var(--font-ui-small);\n  line-height: 1.4;\n}\n\n.smart-env-stats__optimization-confirm p {\n  margin: 0;\n}\n\n.smart-env-stats__optimization-confirm-actions {\n  display: flex;\n  flex: 0 0 auto;\n  gap: var(--size-4-2);\n}\n\n.smart-env-stats__memory-utilization {\n  flex: 0 0 auto;\n  padding: var(--size-2-2) var(--size-4-2);\n  border: 1px solid var(--background-modifier-border);\n  border-radius: 999px;\n  background: var(--background-primary);\n  color: var(--text-muted);\n  font-size: var(--font-ui-smaller);\n  font-variant-numeric: tabular-nums;\n  white-space: nowrap;\n}\n\n.smart-env-stats__vector-files-summary {\n  flex: 0 0 auto;\n  padding: var(--size-2-2) var(--size-4-2);\n  border: 1px solid var(--background-modifier-border);\n  border-radius: 999px;\n  background: var(--background-primary);\n  color: var(--text-muted);\n  font-size: var(--font-ui-smaller);\n  font-variant-numeric: tabular-nums;\n  white-space: nowrap;\n}\n\n.smart-env-stats__vector-files {\n  display: flex;\n  flex-direction: column;\n  gap: var(--size-4-2);\n  min-width: 0;\n}\n\n.smart-env-stats__vector-file {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: var(--size-4-3);\n  min-width: 0;\n  padding: var(--size-4-3);\n  border: 1px solid var(--background-modifier-border);\n  border-left: 3px solid var(--text-faint);\n  border-radius: var(--radius-m);\n  background: var(--smart-env-stats-surface);\n  box-shadow: var(--shadow-xs);\n}\n\n.smart-env-stats__vector-file[data-active] {\n  border-left-color: var(--color-green);\n}\n\n.smart-env-stats__vector-file[data-kind='backup'] {\n  border-left-color: var(--color-yellow);\n}\n\n.smart-env-stats__vector-file[data-kind='temporary'],\n.smart-env-stats__vector-file[data-error] {\n  border-left-color: var(--color-orange);\n}\n\n.smart-env-stats__vector-file-identity {\n  min-width: 0;\n}\n\n.smart-env-stats__vector-file h4 {\n  margin: 0;\n  overflow-wrap: anywhere;\n  font-size: var(--font-ui-small);\n  line-height: 1.35;\n}\n\n.smart-env-stats__vector-file-metadata {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: var(--size-2-2) var(--size-4-2);\n  min-width: 0;\n  margin-top: var(--size-2-2);\n  color: var(--text-muted);\n  font-size: var(--font-ui-smaller);\n  font-variant-numeric: tabular-nums;\n}\n\n.smart-env-stats__vector-file-metadata code {\n  max-width: min(100%, 52ch);\n  overflow: hidden;\n  padding: var(--size-2-1) var(--size-2-2);\n  border-radius: var(--radius-s);\n  background: var(--background-secondary);\n  color: var(--text-normal);\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.smart-env-stats__vector-file-stats {\n  display: grid;\n  grid-template-columns: auto auto;\n  align-items: center;\n  justify-items: end;\n  gap: var(--size-2-1) var(--size-4-2);\n  flex: 0 0 auto;\n  min-width: 150px;\n  font-variant-numeric: tabular-nums;\n}\n\n.smart-env-stats__vector-file-stats strong {\n  font-size: var(--font-ui-medium);\n}\n\n.smart-env-stats__vector-file-stats > span:last-child {\n  grid-column: 1 / -1;\n  max-width: 280px;\n  overflow-wrap: anywhere;\n  color: var(--text-muted);\n  font-size: var(--font-ui-smaller);\n  text-align: right;\n}\n\n.smart-env-stats__vector-file[data-error] .smart-env-stats__vector-file-stats > span:last-child {\n  color: var(--text-error);\n}\n\n.smart-env-stats__vector-file-badge {\n  display: inline-flex;\n  align-items: center;\n  min-height: 22px;\n  padding: 0 var(--size-4-2);\n  border: 1px solid var(--background-modifier-border);\n  border-radius: 999px;\n  background: var(--background-primary);\n  color: var(--text-muted);\n  font-size: var(--font-ui-smaller);\n  font-weight: var(--font-semibold);\n  white-space: nowrap;\n}\n\n.smart-env-stats__vector-file-badge[data-kind='active'] {\n  border-color: var(--color-green);\n  color: var(--color-green);\n}\n\n.smart-env-stats__vector-file-badge[data-kind='backup'] {\n  border-color: var(--color-yellow);\n  color: var(--text-warning);\n}\n\n.smart-env-stats__vector-file-badge[data-kind='temporary'] {\n  border-color: var(--color-orange);\n  color: var(--color-orange);\n}\n\n.smart-env-stats__vector-files-loading,\n.smart-env-stats__vector-files-empty,\n.smart-env-stats__vector-files-error {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: var(--size-4-2);\n  min-height: 72px;\n  padding: var(--size-4-3);\n  border: 1px dashed var(--background-modifier-border);\n  border-radius: var(--radius-m);\n  color: var(--text-muted);\n  font-size: var(--font-ui-small);\n  text-align: center;\n}\n\n.smart-env-stats__vector-files-error {\n  min-height: 0;\n  color: var(--text-error);\n}\n\n.smart-env-stats__collections {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: var(--size-4-3);\n}\n\n.smart-env-stats__collection {\n  position: relative;\n  min-width: 0;\n  padding: var(--size-4-3);\n  overflow: hidden;\n  border-radius: var(--smart-env-stats-card-radius);\n}\n\n.smart-env-stats__collection::before {\n  position: absolute;\n  inset: 0 auto 0 0;\n  width: 3px;\n  background: var(--smart-env-stats-tone, var(--text-faint));\n  content: '';\n}\n\n.smart-env-stats__collection[data-tone='loading'] {\n  --smart-env-stats-tone: var(--color-accent);\n}\n\n.smart-env-stats__collection[data-tone='success'] {\n  --smart-env-stats-tone: var(--color-green);\n}\n\n.smart-env-stats__collection[data-tone='attention'] {\n  --smart-env-stats-tone: var(--color-orange);\n}\n\n.smart-env-stats__collection[data-tone='warning'] {\n  --smart-env-stats-tone: var(--color-yellow);\n}\n\n.smart-env-stats__collection[data-tone='muted'] {\n  --smart-env-stats-tone: var(--text-faint);\n  opacity: 0.78;\n}\n\n.smart-env-stats__collection-header h4 {\n  font-size: var(--font-ui-medium);\n}\n\n.smart-env-stats__collection-state {\n  margin-top: var(--size-2-2);\n  font-variant-numeric: tabular-nums;\n}\n\n.smart-env-stats__coverage-value {\n  flex: 0 0 auto;\n  color: var(--text-normal);\n  font-size: var(--font-ui-small);\n  font-variant-numeric: tabular-nums;\n  font-weight: var(--font-semibold);\n  text-align: right;\n}\n\n.smart-env-stats__progress {\n  height: 7px;\n  margin: var(--size-4-3) 0;\n  overflow: hidden;\n  border: 1px solid var(--background-modifier-border);\n  border-radius: 999px;\n  background: var(--background-secondary);\n}\n\n.smart-env-stats__progress-fill {\n  width: 0;\n  height: 100%;\n  border-radius: inherit;\n  background: var(--smart-env-stats-tone, var(--color-accent));\n  transition: width 140ms ease;\n}\n\n.smart-env-stats__collection-grid {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: var(--size-4-2);\n}\n\n.smart-env-stats__collection-value {\n  min-width: 0;\n  padding: var(--size-4-2);\n  border: 0;\n  border-radius: var(--radius-m);\n  background: color-mix(in srgb, var(--background-secondary) 65%, transparent);\n  color: inherit;\n  font: inherit;\n  text-align: left;\n}\n\n.smart-env-stats button.smart-env-stats__collection-value {\n  -webkit-appearance: none;\n  appearance: none;\n  display: block;\n  align-self: stretch;\n  width: 100%;\n  height: auto;\n  min-height: 0;\n  margin: 0;\n  padding: var(--size-4-2);\n  border: 0;\n  border-radius: var(--radius-m);\n  background: color-mix(in srgb, var(--background-secondary) 65%, transparent);\n  box-shadow: none;\n  color: inherit;\n  cursor: pointer;\n  line-height: normal;\n  text-align: left;\n  white-space: normal;\n  transition: background-color 120ms ease, box-shadow 120ms ease;\n}\n\n.smart-env-stats button.smart-env-stats__collection-value:not(:disabled):hover {\n  background: color-mix(in srgb, var(--background-modifier-hover) 75%, transparent);\n  box-shadow: inset 0 0 0 1px var(--interactive-accent);\n}\n\n.smart-env-stats button.smart-env-stats__collection-value[data-selected] {\n  background: color-mix(in srgb, var(--interactive-accent) 12%, var(--background-secondary));\n  box-shadow: inset 0 0 0 1px var(--interactive-accent);\n}\n\n.smart-env-stats button.smart-env-stats__collection-value[data-inspect-status='unexpected'][data-selected] {\n  background: color-mix(in srgb, var(--color-yellow) 10%, var(--background-secondary));\n  box-shadow: inset 0 0 0 1px var(--color-yellow);\n}\n\n.smart-env-stats button.smart-env-stats__collection-value:focus-visible {\n  outline: 2px solid var(--interactive-accent);\n  outline-offset: 2px;\n}\n\n.smart-env-stats button.smart-env-stats__collection-value:disabled {\n  cursor: default;\n  opacity: 1;\n}\n\n.smart-env-stats__collection-value-heading {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: var(--size-2-2);\n  min-width: 0;\n}\n\n.smart-env-stats__collection-value-label,\n.smart-env-stats__collection-value strong {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.smart-env-stats__collection-value-label {\n  color: var(--text-muted);\n  font-size: var(--font-ui-smaller);\n}\n\n.smart-env-stats__inspect-label {\n  display: none;\n  flex: 0 0 auto;\n  color: var(--text-accent);\n  font-size: var(--font-ui-smaller);\n  font-weight: var(--font-semibold);\n}\n\n.smart-env-stats button.smart-env-stats__collection-value[data-has-items] .smart-env-stats__inspect-label {\n  display: inline;\n}\n\n.smart-env-stats button.smart-env-stats__collection-value[data-inspect-status='unexpected'] .smart-env-stats__inspect-label {\n  color: var(--color-yellow);\n}\n\n.smart-env-stats__collection-value strong {\n  display: block;\n  margin-top: var(--size-2-1);\n  font-variant-numeric: tabular-nums;\n  font-weight: var(--font-semibold);\n}\n\n.smart-env-stats__collection-footer {\n  min-height: 1.35em;\n  margin-top: var(--size-4-2);\n  font-variant-numeric: tabular-nums;\n}\n\n.smart-env-stats__inspector[hidden] {\n  display: none;\n}\n\n.smart-env-stats__inspector {\n  --smart-env-stats-inspector-tone: var(--text-accent);\n\n  position: relative;\n  min-width: 0;\n  padding: var(--size-4-3);\n  border: 1px solid var(--background-modifier-border);\n  border-radius: var(--smart-env-stats-card-radius);\n  background: color-mix(in srgb, var(--background-secondary) 55%, transparent);\n}\n\n.smart-env-stats__inspector::before {\n  position: absolute;\n  inset: 0 auto 0 0;\n  width: 3px;\n  border-radius: var(--smart-env-stats-card-radius) 0 0 var(--smart-env-stats-card-radius);\n  background: var(--smart-env-stats-inspector-tone);\n  content: '';\n}\n\n.smart-env-stats__inspector[data-status='unexpected'] {\n  --smart-env-stats-inspector-tone: var(--color-yellow);\n}\n\n.smart-env-stats__inspector[data-error] {\n  --smart-env-stats-inspector-tone: var(--text-error);\n}\n\n.smart-env-stats__inspector-header {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: var(--size-4-3);\n}\n\n.smart-env-stats__inspector-heading {\n  min-width: 0;\n}\n\n.smart-env-stats__inspector-eyebrow {\n  margin-bottom: var(--size-2-1);\n  color: var(--smart-env-stats-inspector-tone);\n  font-size: var(--font-ui-smaller);\n  font-weight: var(--font-semibold);\n  letter-spacing: 0.06em;\n  text-transform: uppercase;\n}\n\n.smart-env-stats__inspector-heading h4 {\n  margin: 0;\n  font-size: var(--font-ui-medium);\n}\n\n.smart-env-stats__inspector-heading p {\n  max-width: 72ch;\n  margin: var(--size-2-2) 0 0;\n  color: var(--text-muted);\n  font-size: var(--font-ui-small);\n  line-height: 1.4;\n}\n\n.smart-env-stats__inspector-toolbar {\n  position: sticky;\n  top: var(--size-4-2);\n  z-index: 2;\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) minmax(180px, 240px);\n  gap: var(--size-4-2);\n  margin: var(--size-4-3) 0;\n  padding: var(--size-4-2);\n  border: 1px solid var(--background-modifier-border);\n  border-radius: var(--radius-m);\n  background: var(--background-primary);\n  box-shadow: var(--shadow-xs);\n}\n\n.smart-env-stats__inspector-field {\n  display: grid;\n  grid-template-columns: auto minmax(0, 1fr);\n  align-items: center;\n  gap: var(--size-4-2);\n  min-width: 0;\n  color: var(--text-muted);\n  font-size: var(--font-ui-small);\n  font-weight: var(--font-semibold);\n}\n\n.smart-env-stats__inspector-field input,\n.smart-env-stats__inspector-field select {\n  width: 100%;\n  min-width: 0;\n}\n\n.smart-env-stats__inspector-status {\n  min-height: 1.4em;\n  margin-bottom: var(--size-4-2);\n  color: var(--text-muted);\n  font-size: var(--font-ui-small);\n  font-variant-numeric: tabular-nums;\n}\n\n.smart-env-stats__integrity-sources,\n.smart-env-stats__inspector-list {\n  display: flex;\n  flex-direction: column;\n  gap: var(--size-4-2);\n  min-width: 0;\n}\n\n.smart-env-stats__inspector-record {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: var(--size-4-3);\n  min-width: 0;\n  padding: var(--size-4-3);\n  border: 1px solid var(--background-modifier-border);\n  border-left: 3px solid var(--text-faint);\n  border-radius: var(--radius-m);\n  background: var(--smart-env-stats-surface);\n}\n\n.smart-env-stats__inspector-record[data-tone='unexpected'] {\n  border-left-color: var(--color-yellow);\n}\n\n.smart-env-stats__inspector-record-identity {\n  min-width: 0;\n}\n\n.smart-env-stats__inspector-record h5 {\n  margin: 0;\n  overflow-wrap: anywhere;\n  font-size: var(--font-ui-small);\n  line-height: 1.35;\n}\n\n.smart-env-stats__inspector-record-metadata {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: var(--size-2-2) var(--size-4-2);\n  margin-top: var(--size-2-2);\n  color: var(--text-muted);\n  font-size: var(--font-ui-smaller);\n  font-variant-numeric: tabular-nums;\n}\n\n.smart-env-stats__inspector-badge {\n  display: inline-flex;\n  align-items: center;\n  min-height: 22px;\n  padding: 0 var(--size-4-2);\n  border: 1px solid var(--background-modifier-border);\n  border-radius: 999px;\n  background: var(--background-primary);\n  color: var(--text-muted);\n  font-weight: var(--font-semibold);\n  white-space: nowrap;\n}\n\n.smart-env-stats__inspector-badge[data-tone='unexpected'] {\n  border-color: var(--color-yellow);\n  color: var(--text-warning);\n}\n\n.smart-env-stats__inspector-record-reason {\n  margin: var(--size-2-2) 0 0;\n  color: var(--text-muted);\n  font-size: var(--font-ui-small);\n  line-height: 1.4;\n}\n\n.smart-env-stats__inspector-record-reason strong {\n  color: var(--text-normal);\n}\n\n.smart-env-stats__inspector-record > button {\n  flex: 0 0 auto;\n}\n\n.smart-env-stats__inspector-loading,\n.smart-env-stats__inspector-empty,\n.smart-env-stats__inspector-error {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: var(--size-4-2);\n  min-height: 96px;\n  padding: var(--size-4-4);\n  border: 1px dashed var(--background-modifier-border);\n  border-radius: var(--radius-m);\n  color: var(--text-muted);\n  text-align: center;\n}\n\n.smart-env-stats__inspector-error {\n  color: var(--text-error);\n}\n\n.smart-env-stats__inspector-spinner {\n  width: 16px;\n  height: 16px;\n  border: 2px solid var(--background-modifier-border);\n  border-top-color: var(--interactive-accent);\n  border-radius: 50%;\n  animation: smart-env-stats-spin 0.8s linear infinite;\n}\n\n.smart-env-stats__inspector-load-more {\n  display: block;\n  margin: var(--size-4-3) auto 0;\n}\n\n.smart-env-stats__inspector-load-more[hidden] {\n  display: none;\n}\n\n@keyframes smart-env-stats-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.smart-env-stats__footer {\n  min-height: 1.35em;\n  padding-top: var(--size-4-2);\n  border-top: 1px solid var(--background-modifier-border);\n  font-variant-numeric: tabular-nums;\n  text-align: right;\n}\n\n.smart-env-stats[aria-busy='true'] .smart-env-stats__refresh {\n  cursor: progress;\n}\n\n@media (max-width: 760px) {\n  .smart-env-stats__summary,\n  .smart-env-stats__memory-grid,\n  .smart-env-stats__collections {\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n  }\n\n  .smart-env-stats__collection-grid {\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n  }\n\n  .smart-env-stats__inspector-toolbar {\n    grid-template-columns: 1fr;\n  }\n}\n\n@media (max-width: 480px) {\n  .smart-env-stats__header,\n  .smart-env-stats__section-heading,\n  .smart-env-stats__vector-file,\n  .smart-env-stats__inspector-header,\n  .smart-env-stats__inspector-record {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .smart-env-stats__refresh,\n  .smart-env-stats__optimize,\n  .smart-env-stats__vector-files-summary {\n    align-self: flex-start;\n  }\n\n  .smart-env-stats__vector-file-stats {\n    justify-items: start;\n    min-width: 0;\n  }\n\n  .smart-env-stats__vector-file-stats > span:last-child {\n    text-align: left;\n  }\n\n  .smart-env-stats__optimization-confirm {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .smart-env-stats__optimization-confirm-actions {\n    flex-wrap: wrap;\n  }\n\n  .smart-env-stats__inspector-field {\n    grid-template-columns: 1fr;\n    gap: var(--size-2-2);\n  }\n\n  .smart-env-stats__inspector-record > button {\n    align-self: flex-start;\n  }\n\n  .smart-env-stats__summary,\n  .smart-env-stats__memory-grid,\n  .smart-env-stats__collections {\n    grid-template-columns: 1fr;\n  }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .smart-env-stats__progress-fill,\n  button.smart-env-stats__collection-value {\n    transition: none;\n  }\n\n  .smart-env-stats__inspector-spinner {\n    animation: none;\n  }\n}\n";
 
 // node_modules/obsidian-smart-env/src/utils/format_collection_name.js
 function format_collection_name(key) {
@@ -18150,6 +18154,9 @@ function env_show_stats() {
 }
 var menus = {
   "env:status_bar_menu": {
+    when() {
+      return this.env.state === "loaded";
+    },
     title: "Show stats",
     icon: "chart-pie",
     order: 20
@@ -18254,6 +18261,7 @@ async function collect_collection_stats(collection, params = {}) {
   }
   const embeddings = collection.embeddings;
   const file_info = get_embeddings_file_info(embeddings);
+  const block_refs = collection_key === "smart_blocks" && file_info?.model_fingerprint && file_info?.file ? /* @__PURE__ */ new Map() : null;
   let yielded_at = started_at;
   for (let item_i = 0; item_i < item_keys.length; item_i += 1) {
     if (is_cancelled?.()) {
@@ -18262,6 +18270,7 @@ async function collect_collection_stats(collection, params = {}) {
     }
     const item = items[item_keys[item_i]];
     if (!item) continue;
+    if (block_refs) add_block_embedding_ref(block_refs, item, file_info);
     const should_embed = get_should_embed(item);
     const vectorized = has_current_embedding(item, embeddings, file_info);
     stats.scanned_items += 1;
@@ -18279,7 +18288,91 @@ async function collect_collection_stats(collection, params = {}) {
     await yield_to_main_thread();
     yielded_at = now_ms();
   }
+  if (block_refs) {
+    stats.embedding_integrity = build_block_embedding_integrity(block_refs);
+  }
   return finalize_collection_stats(stats, started_at);
+}
+async function repair_block_embedding_integrity(env) {
+  const block_collection = env?.smart_blocks;
+  const source_collection = env?.smart_sources;
+  if (!block_collection?.items) {
+    throw new Error("Smart Blocks must be loaded before embedding integrity can be repaired");
+  }
+  if (typeof block_collection.embeddings?.set_item_vector !== "function") {
+    throw new Error("Block embedding references cannot be updated");
+  }
+  if (typeof source_collection?.queue_source_re_import !== "function" || typeof source_collection?.run_re_import !== "function") {
+    throw new Error("Source re-import is unavailable");
+  }
+  const stats = await collect_collection_stats(block_collection, {
+    collection_key: "smart_blocks",
+    state: "loaded"
+  });
+  const integrity = stats.embedding_integrity;
+  if (!integrity?.duplicate_block_count) {
+    return {
+      cleared_block_refs: 0,
+      reimported_sources: 0
+    };
+  }
+  const sources = integrity.sources.map(({ source_key }) => source_collection.get(source_key));
+  if (sources.some((source) => !source)) {
+    throw new Error("A flagged source could not be resolved");
+  }
+  integrity.blocks.forEach((block) => {
+    block_collection.embeddings.set_item_vector(
+      block,
+      null,
+      DEFAULT_EMBEDDING_TYPE
+    );
+  });
+  sources.forEach((source) => {
+    source_collection.queue_source_re_import(source, {
+      event_source: "env_stats.repair_embedding_integrity"
+    });
+  });
+  await source_collection.run_re_import();
+  return {
+    cleared_block_refs: integrity.duplicate_block_count,
+    reimported_sources: sources.length
+  };
+}
+function add_block_embedding_ref(refs_by_key, block, file_info) {
+  const refs = block.data?.embedding?.[DEFAULT_EMBEDDING_TYPE];
+  let ref = refs?.[file_info.model_fingerprint];
+  if (refs?.file) {
+    const model_fingerprint = refs.model_fingerprint || refs.file;
+    if (model_fingerprint !== file_info.model_fingerprint) return;
+    ref = refs;
+  }
+  if (ref?.file !== file_info.file || !Number.isInteger(ref.file_i) || ref.file_i < 0) {
+    return;
+  }
+  const ref_key = JSON.stringify([ref.file, ref.file_i]);
+  const blocks = refs_by_key.get(ref_key) || [];
+  blocks.push(block);
+  refs_by_key.set(ref_key, blocks);
+}
+function build_block_embedding_integrity(refs_by_key) {
+  const duplicate_groups = [...refs_by_key.values()].filter((blocks2) => blocks2.length > 1);
+  const blocks = duplicate_groups.flat();
+  const sources_by_key = /* @__PURE__ */ new Map();
+  blocks.forEach((block) => {
+    const source_key = block.source_key || (block.key || "").split("#")[0];
+    const record = sources_by_key.get(source_key) || {
+      source_key,
+      block_count: 0
+    };
+    record.block_count += 1;
+    sources_by_key.set(source_key, record);
+  });
+  return {
+    duplicate_ref_count: duplicate_groups.length,
+    duplicate_block_count: blocks.length,
+    blocks,
+    sources: [...sources_by_key.values()].sort((a, b) => a.source_key.localeCompare(b.source_key))
+  };
 }
 async function collect_collection_inspection_records(collection, params = {}) {
   const {
@@ -18645,6 +18738,239 @@ async function open_source(item, event = null) {
   }
 }
 
+// node_modules/obsidian-smart-env/src/utils/vector_file_stats.js
+var DEFAULT_COLLECTION_KEYS2 = [
+  "smart_sources",
+  "smart_blocks"
+];
+var VECTOR_FILE_PREFIX = "mf_";
+async function collect_vector_file_stats(env, opts = {}) {
+  const collection_keys = opts.collection_keys || DEFAULT_COLLECTION_KEYS2;
+  const model_lookup = build_embedding_model_lookup(env);
+  const collection_results = await Promise.all(
+    collection_keys.map((collection_key) => collect_collection_vector_files(
+      env,
+      collection_key,
+      model_lookup
+    ))
+  );
+  const files = collection_results.flatMap((result) => result.files).sort(compare_vector_files);
+  const errors = collection_results.flatMap((result) => result.errors);
+  const total_bytes = files.reduce((total, file) => {
+    return total + (Number.isFinite(file.size_bytes) ? file.size_bytes : 0);
+  }, 0);
+  const unknown_size_count = files.reduce((count, file) => {
+    return count + (Number.isFinite(file.size_bytes) ? 0 : 1);
+  }, 0);
+  return {
+    files,
+    errors,
+    total_bytes,
+    unknown_size_count
+  };
+}
+function build_embedding_model_lookup(env) {
+  const lookup = /* @__PURE__ */ new Map();
+  const model_items = get_configured_embedding_models(env);
+  model_items.forEach((model_item) => {
+    const model_record = build_model_record(model_item);
+    const current_fingerprint = get_embedding_model_fingerprint(model_item);
+    const legacy_fingerprint = get_embedding_model_fingerprint(
+      model_item,
+      { legacy: true }
+    );
+    add_model_fingerprint(lookup, current_fingerprint, model_record, false);
+    add_model_fingerprint(
+      lookup,
+      legacy_fingerprint,
+      model_record,
+      legacy_fingerprint !== current_fingerprint
+    );
+  });
+  return lookup;
+}
+async function collect_collection_vector_files(env, collection_key, model_lookup) {
+  const collection = env?.[collection_key];
+  const embeddings = collection?.embeddings;
+  const data_fs = embeddings?.data_fs || collection?.data_fs || env?.data_fs;
+  const data_dir = embeddings?.data_dir || collection?.data_dir || collection_key;
+  const errors = [];
+  if (!data_fs || typeof data_fs.list_files !== "function" || typeof data_fs.stat !== "function") {
+    errors.push({
+      collection_key,
+      message: "Vector file storage is unavailable."
+    });
+    return { files: [], errors };
+  }
+  let listed_files;
+  try {
+    listed_files = await data_fs.list_files(data_dir);
+  } catch (error) {
+    errors.push({
+      collection_key,
+      message: error?.message || String(error)
+    });
+    return { files: [], errors };
+  }
+  const vector_files = (listed_files || []).map((file) => normalize_listed_file(file, data_dir)).filter((file) => file.name.startsWith(VECTOR_FILE_PREFIX));
+  let active_file = "";
+  try {
+    active_file = embeddings?.active_file || "";
+  } catch {
+    active_file = "";
+  }
+  const files = await Promise.all(vector_files.map(async (file) => {
+    const parsed_file = parse_vector_file_name(file.name);
+    const model_match = model_lookup.get(parsed_file.fingerprint) || null;
+    let size_bytes = null;
+    let stat_error = "";
+    try {
+      const stat = await data_fs.stat(file.path);
+      const stat_size = Number(stat?.size);
+      if (Number.isFinite(stat_size) && stat_size >= 0) {
+        size_bytes = stat_size;
+      } else {
+        stat_error = "File size was not returned by stat.";
+      }
+    } catch (error) {
+      stat_error = error?.message || String(error);
+    }
+    return {
+      collection_key,
+      data_dir,
+      file_name: file.name,
+      path: file.path,
+      fingerprint: parsed_file.fingerprint,
+      suffix: parsed_file.suffix,
+      file_kind: get_vector_file_kind(parsed_file.suffix),
+      active: file.name === active_file,
+      size_bytes,
+      stat_error,
+      configured: Boolean(model_match),
+      model_names: model_match?.model_names || [],
+      provider_keys: model_match?.provider_keys || [],
+      model_keys: model_match?.model_keys || [],
+      fingerprint_type: model_match?.fingerprint_type || "unknown"
+    };
+  }));
+  return { files, errors };
+}
+function add_model_fingerprint(lookup, fingerprint, model_record, legacy) {
+  if (!fingerprint) return;
+  const existing = lookup.get(fingerprint) || {
+    model_names: [],
+    provider_keys: [],
+    model_keys: [],
+    has_current: false,
+    has_legacy: false
+  };
+  add_unique(existing.model_names, model_record.model_name);
+  add_unique(existing.provider_keys, model_record.provider_key);
+  add_unique(existing.model_keys, model_record.model_key);
+  if (legacy) existing.has_legacy = true;
+  else existing.has_current = true;
+  existing.fingerprint_type = existing.has_current && existing.has_legacy ? "current-and-legacy" : existing.has_legacy ? "legacy" : "current";
+  lookup.set(fingerprint, existing);
+}
+function get_configured_embedding_models(env) {
+  const items = Object.values(env?.embedding_models?.items || {}).filter((model_item) => model_item && !model_item.deleted);
+  const active_models = [
+    get_active_embedding_model(env?.smart_sources?.embeddings),
+    get_active_embedding_model(env?.smart_blocks?.embeddings)
+  ];
+  active_models.forEach((active_model) => {
+    if (active_model && !items.includes(active_model) && !active_model.deleted) {
+      items.push(active_model);
+    }
+  });
+  return items;
+}
+function get_active_embedding_model(embeddings) {
+  try {
+    return embeddings?.embed_model_item || null;
+  } catch {
+    return null;
+  }
+}
+function build_model_record(model_item) {
+  const data = model_item?.data || {};
+  const provider_key = String(data.provider_key || model_item?.provider_key || "");
+  const model_key = String(data.model_key || model_item?.model_key || "");
+  let provider_model_name = "";
+  let display_name17 = "";
+  try {
+    provider_model_name = model_item?.ProviderAdapterClass?.defaults?.models?.[model_key]?.name || "";
+  } catch {
+    provider_model_name = "";
+  }
+  try {
+    display_name17 = model_item?.display_name || "";
+  } catch {
+    display_name17 = "";
+  }
+  const model_name = first_non_empty_string([
+    data.name,
+    data.meta?.name,
+    provider_model_name,
+    display_name17,
+    [provider_key, model_key].filter(Boolean).join(" - "),
+    model_key,
+    provider_key,
+    "Unnamed embedding model"
+  ]);
+  return {
+    model_name,
+    provider_key,
+    model_key
+  };
+}
+function normalize_listed_file(file, data_dir) {
+  const listed_path = typeof file === "string" ? file : String(file?.path || file?.name || "");
+  const normalized_listed_path = listed_path.replace(/\\/g, "/");
+  const name = typeof file === "object" && file?.name ? String(file.name) : get_path_basename2(normalized_listed_path);
+  const path = normalized_listed_path.includes("/") ? normalized_listed_path : [data_dir, normalized_listed_path || name].filter(Boolean).join("/");
+  return { name, path };
+}
+function parse_vector_file_name(file_name) {
+  const suffix_i = file_name.indexOf(".");
+  if (suffix_i === -1) {
+    return {
+      fingerprint: file_name,
+      suffix: ""
+    };
+  }
+  return {
+    fingerprint: file_name.slice(0, suffix_i),
+    suffix: file_name.slice(suffix_i)
+  };
+}
+function get_vector_file_kind(suffix) {
+  if (!suffix) return "canonical";
+  if (/^\.(?:backup|bak)(?:\.|$)/i.test(suffix)) return "backup";
+  if (/\.tmp(?:\.|$)/i.test(suffix)) return "temporary";
+  return "related";
+}
+function compare_vector_files(a, b) {
+  if (a.active !== b.active) return a.active ? -1 : 1;
+  if (a.configured !== b.configured) return a.configured ? -1 : 1;
+  const collection_comparison = a.collection_key.localeCompare(b.collection_key);
+  if (collection_comparison) return collection_comparison;
+  const model_comparison = (a.model_names[0] || "").localeCompare(
+    b.model_names[0] || ""
+  );
+  if (model_comparison) return model_comparison;
+  return a.file_name.localeCompare(b.file_name);
+}
+function add_unique(values, value) {
+  if (value && !values.includes(value)) values.push(value);
+}
+function first_non_empty_string(values) {
+  return values.find((value) => typeof value === "string" && value.trim())?.trim() || "";
+}
+function get_path_basename2(path) {
+  return String(path || "").replace(/\\/g, "/").split("/").pop() || "";
+}
+
 // node_modules/obsidian-smart-env/src/components/env_stats.js
 var COLLECTION_KEYS = [
   "smart_sources",
@@ -18713,6 +19039,33 @@ function build_html2() {
       ${build_inspector_html()}
     </section>
 
+    <section class="smart-env-stats__section smart-env-stats__vector-files-section">
+      <div class="smart-env-stats__section-heading">
+        <div>
+          <h3>Vector files</h3>
+          <p>Every stored vector file, its on-disk size, and the configured model matching its fingerprint.</p>
+        </div>
+        <div class="smart-env-stats__vector-files-summary" data-vector-files-summary aria-live="polite">Reading files...</div>
+      </div>
+      <div class="smart-env-stats__vector-files" data-vector-files>
+        ${build_vector_files_loading_html("Reading stored vector files...")}
+      </div>
+    </section>
+
+    <section class="smart-env-stats__section smart-env-stats__integrity" data-embedding-integrity>
+      <div class="smart-env-stats__section-heading">
+        <div>
+          <h3>Block embedding integrity</h3>
+          <p>Flags blocks that point to the same row in the active block vector file.</p>
+        </div>
+        <button type="button" data-action="repair-embedding-integrity" disabled>Force re-import + embed</button>
+      </div>
+      <p class="smart-env-stats__integrity-status" data-integrity-status aria-live="polite">Waiting for exact stats...</p>
+      <div class="smart-env-stats__integrity-sources" data-integrity-sources>
+        ${build_inspector_loading_html("Waiting for the Smart Blocks scan...")}
+      </div>
+    </section>
+
     <section class="smart-env-stats__section smart-env-stats__optimization">
       <div class="smart-env-stats__section-heading">
         <div>
@@ -18748,6 +19101,9 @@ function post_process2(env, container, opts = {}) {
   const collections_el = container.querySelector(".smart-env-stats__collections");
   const footer_el = container.querySelector(".smart-env-stats__footer");
   const inspector_elements = get_inspector_elements(container);
+  const integrity_status_el = container.querySelector("[data-integrity-status]");
+  const integrity_sources_el = container.querySelector("[data-integrity-sources]");
+  const repair_integrity_btn = container.querySelector('[data-action="repair-embedding-integrity"]');
   const optimize_btn = container.querySelector(".smart-env-stats__optimize");
   const optimization_status_el = container.querySelector(".smart-env-stats__optimization-status");
   const optimization_confirm_el = container.querySelector(".smart-env-stats__optimization-confirm");
@@ -18771,6 +19127,8 @@ function post_process2(env, container, opts = {}) {
   let disposed = false;
   let scan_id = 0;
   let start_timeout = null;
+  let embedding_integrity = null;
+  let integrity_busy = false;
   let unexpected_embedding_count = 0;
   let optimization_busy = false;
   let optimization_plan = null;
@@ -18820,6 +19178,19 @@ function post_process2(env, container, opts = {}) {
     apply_inspector_filters(inspector_elements, inspector_state);
     set_inspector_loading(inspector_elements, false);
   };
+  const set_integrity_action_state = () => {
+    repair_integrity_btn.disabled = integrity_busy || optimization_busy || optimization_plan || !optimization_confirm_el.hidden || !embedding_integrity?.duplicate_ref_count;
+    repair_integrity_btn.textContent = integrity_busy ? "Re-importing..." : "Force re-import + embed";
+  };
+  const set_integrity_stats = (collection_stats) => {
+    embedding_integrity = collection_stats?.embedding_integrity || null;
+    render_embedding_integrity(
+      integrity_status_el,
+      integrity_sources_el,
+      collection_stats
+    );
+    set_integrity_action_state();
+  };
   const show_optimization_count = () => {
     const noun = unexpected_embedding_count === 1 ? "embedding" : "embeddings";
     optimize_btn.disabled = unexpected_embedding_count === 0;
@@ -18828,6 +19199,7 @@ function post_process2(env, container, opts = {}) {
       optimization_status_el,
       unexpected_embedding_count ? `${format_number(unexpected_embedding_count)} unexpected ${noun} can be removed.` : "No unexpected embeddings to clean up."
     );
+    set_integrity_action_state();
   };
   const set_optimization_stats = (totals = {}) => {
     unexpected_embedding_count = totals.extraneous_embed || 0;
@@ -18838,6 +19210,7 @@ function post_process2(env, container, opts = {}) {
   };
   const prepare_source_data_optimization = async (replace_existing_backups = false) => {
     optimization_busy = true;
+    set_integrity_action_state();
     optimization_confirm_el.hidden = true;
     optimize_btn.disabled = true;
     optimize_btn.textContent = "Optimizing...";
@@ -18872,10 +19245,12 @@ function post_process2(env, container, opts = {}) {
       );
     } finally {
       optimization_busy = false;
+      set_integrity_action_state();
     }
   };
   const finish_source_data_optimization = async () => {
     optimization_busy = true;
+    set_integrity_action_state();
     optimize_btn.disabled = true;
     optimize_btn.textContent = "Finishing...";
     set_text(optimization_status_el, "Applying optimized source and vector files...");
@@ -18894,6 +19269,7 @@ function post_process2(env, container, opts = {}) {
       );
     } finally {
       optimization_busy = false;
+      set_integrity_action_state();
     }
   };
   const load_inspection = async (trigger, { force = false } = {}) => {
@@ -18958,6 +19334,7 @@ function post_process2(env, container, opts = {}) {
     const cache_age_ms = cached ? Math.max(0, Date.now() - cached.calculated_at) : Number.POSITIVE_INFINITY;
     if (cached) {
       render_stats(container, cached);
+      set_integrity_stats(cached.collections?.find((stats2) => stats2.collection_key === "smart_blocks"));
       set_optimization_stats(cached.totals);
       set_text(
         status_el,
@@ -18971,6 +19348,13 @@ function post_process2(env, container, opts = {}) {
     }
     inspector_cache.clear();
     close_inspector();
+    repair_integrity_btn.disabled = true;
+    set_text(integrity_status_el, "Scanning active block embedding references...");
+    if (!embedding_integrity) {
+      integrity_sources_el.innerHTML = build_inspector_loading_html(
+        "Scanning active block embedding references..."
+      );
+    }
     if (!optimization_busy && !optimization_plan) {
       optimization_confirm_el.hidden = true;
       optimize_btn.disabled = true;
@@ -18988,6 +19372,12 @@ function post_process2(env, container, opts = {}) {
       }
       return memory_usage2;
     });
+    const vector_files_promise = get_vector_file_stats(env).then((vector_files2) => {
+      if (!disposed && current_scan_id === scan_id) {
+        render_vector_file_stats(container, vector_files2);
+      }
+      return vector_files2;
+    });
     const stats = await collect_environment_stats(env, {
       collection_keys: COLLECTION_KEYS,
       is_cancelled: () => disposed || current_scan_id !== scan_id,
@@ -19001,6 +19391,12 @@ function post_process2(env, container, opts = {}) {
           status_el,
           `Scanning ${format_collection_name(collection_key)}: ${format_number(collection_stats.scanned_items)} of ${format_number(collection_stats.total_items)}...`
         );
+        if (collection_key === "smart_blocks") {
+          set_text(
+            integrity_status_el,
+            `Scanning ${format_number(collection_stats.scanned_items)} of ${format_number(collection_stats.total_items)} blocks...`
+          );
+        }
       },
       on_collection: (collection_stats) => {
         if (disposed || current_scan_id !== scan_id) return;
@@ -19011,16 +19407,21 @@ function post_process2(env, container, opts = {}) {
       }
     });
     if (disposed || current_scan_id !== scan_id || stats.cancelled) return;
-    const memory_usage = await memory_usage_promise;
+    const [memory_usage, vector_files] = await Promise.all([
+      memory_usage_promise,
+      vector_files_promise
+    ]);
     if (disposed || current_scan_id !== scan_id) return;
     const result = {
       ...stats,
       memory_usage,
+      vector_files,
       total_time_ms: Math.max(0, Math.round(now_ms2() - started_at)),
       calculated_at: Date.now()
     };
     stats_cache.set(env, result);
     render_stats(container, result);
+    set_integrity_stats(result.collections?.find((stats2) => stats2.collection_key === "smart_blocks"));
     set_optimization_stats(result.totals);
     set_text(
       status_el,
@@ -19036,11 +19437,14 @@ function post_process2(env, container, opts = {}) {
       optimize_btn.disabled = true;
       set_text(optimization_status_el, "Exact stats could not be refreshed.");
     }
+    repair_integrity_btn.disabled = true;
+    set_text(integrity_status_el, "Embedding integrity could not be refreshed.");
     set_text(status_el, "Failed to calculate stats. See the developer console for details.");
     container.setAttribute("aria-busy", "false");
     set_button_loading(refresh_btn, false);
   };
   const handle_refresh = () => {
+    if (integrity_busy) return;
     if (start_timeout) {
       clearTimeout(start_timeout);
       start_timeout = null;
@@ -19100,8 +19504,43 @@ function post_process2(env, container, opts = {}) {
       }
     }
   };
+  const handle_repair_embedding_integrity = async () => {
+    if (repair_integrity_btn.disabled || integrity_busy) return;
+    integrity_busy = true;
+    set_integrity_action_state();
+    refresh_btn.disabled = true;
+    optimize_btn.disabled = true;
+    set_text(
+      integrity_status_el,
+      "Clearing shared block references and re-importing flagged sources..."
+    );
+    try {
+      const result = await repair_block_embedding_integrity(env);
+      if (disposed) return;
+      stats_cache.delete(env);
+      set_text(
+        integrity_status_el,
+        `Cleared ${format_number(result.cleared_block_refs)} shared block ${result.cleared_block_refs === 1 ? "reference" : "references"} and re-imported ${format_number(result.reimported_sources)} ${result.reimported_sources === 1 ? "source" : "sources"}. Refreshing...`
+      );
+      await load_stats({ force: true });
+    } catch (error) {
+      if (disposed) return;
+      console.error("[env_stats] Failed to repair block embedding integrity", error);
+      set_text(
+        integrity_status_el,
+        "Embedding integrity repair failed. See the developer console for details."
+      );
+    } finally {
+      integrity_busy = false;
+      if (!disposed) {
+        set_button_loading(refresh_btn, false);
+        show_optimization_count();
+        set_integrity_action_state();
+      }
+    }
+  };
   const handle_optimize_source_data = () => {
-    if (optimization_busy) return;
+    if (optimization_busy || integrity_busy) return;
     if (optimization_plan) {
       finish_source_data_optimization();
       return;
@@ -19110,7 +19549,7 @@ function post_process2(env, container, opts = {}) {
     prepare_source_data_optimization();
   };
   const handle_confirm_source_data_optimization = () => {
-    if (optimization_busy) return;
+    if (optimization_busy || integrity_busy) return;
     prepare_source_data_optimization(true);
   };
   const handle_cancel_source_data_optimization = () => {
@@ -19126,6 +19565,7 @@ function post_process2(env, container, opts = {}) {
   inspector_elements.load_more_btn?.addEventListener("click", handle_load_more);
   inspector_elements.close_btn?.addEventListener("click", handle_close_inspector);
   inspector_elements.list?.addEventListener("click", handle_inspector_list_click);
+  repair_integrity_btn.addEventListener("click", handle_repair_embedding_integrity);
   optimize_btn.addEventListener("click", handle_optimize_source_data);
   confirm_optimize_btn.addEventListener("click", handle_confirm_source_data_optimization);
   cancel_optimize_btn.addEventListener("click", handle_cancel_source_data_optimization);
@@ -19146,6 +19586,7 @@ function post_process2(env, container, opts = {}) {
     inspector_elements.load_more_btn?.removeEventListener("click", handle_load_more);
     inspector_elements.close_btn?.removeEventListener("click", handle_close_inspector);
     inspector_elements.list?.removeEventListener("click", handle_inspector_list_click);
+    repair_integrity_btn.removeEventListener("click", handle_repair_embedding_integrity);
     optimize_btn.removeEventListener("click", handle_optimize_source_data);
     confirm_optimize_btn.removeEventListener("click", handle_confirm_source_data_optimization);
     cancel_optimize_btn.removeEventListener("click", handle_cancel_source_data_optimization);
@@ -19384,14 +19825,64 @@ function create_inspector_message(document_ref, message, tone = "empty") {
   element.textContent = message;
   return element;
 }
+function build_vector_files_loading_html(message) {
+  return `<div class="smart-env-stats__vector-files-loading">
+    <span class="smart-env-stats__inspector-spinner" aria-hidden="true"></span>
+    <span>${message}</span>
+  </div>`;
+}
 function build_inspector_loading_html(message) {
   return `<div class="smart-env-stats__inspector-loading">
     <span class="smart-env-stats__inspector-spinner" aria-hidden="true"></span>
     <span>${message}</span>
   </div>`;
 }
+function render_embedding_integrity(status_el, sources_el, stats = {}) {
+  if (!sources_el) return;
+  if (stats.state !== "loaded") {
+    set_text(status_el, "Smart Blocks is not loaded.");
+    sources_el.replaceChildren(create_inspector_message(
+      sources_el.ownerDocument,
+      "Load Smart Blocks to check embedding integrity."
+    ));
+    return;
+  }
+  const integrity = stats.embedding_integrity;
+  if (!integrity) {
+    set_text(status_el, "Active block embedding metadata is unavailable.");
+    sources_el.replaceChildren(create_inspector_message(
+      sources_el.ownerDocument,
+      "No active block vector file could be inspected."
+    ));
+    return;
+  }
+  if (!integrity.duplicate_ref_count) {
+    set_text(
+      status_el,
+      "No blocks share a row in the active block vector file."
+    );
+    sources_el.replaceChildren(create_inspector_message(
+      sources_el.ownerDocument,
+      "Embedding references are unique."
+    ));
+    return;
+  }
+  const source_count = integrity.sources.length;
+  set_text(
+    status_el,
+    `${format_number(source_count)} flagged ${source_count === 1 ? "source contains" : "sources contain"} ${format_number(integrity.duplicate_block_count)} ${integrity.duplicate_block_count === 1 ? "block" : "blocks"} sharing ${format_number(integrity.duplicate_ref_count)} active vector ${integrity.duplicate_ref_count === 1 ? "row" : "rows"}.`
+  );
+  const list = sources_el.ownerDocument.createElement("ul");
+  integrity.sources.forEach((record) => {
+    const item = sources_el.ownerDocument.createElement("li");
+    item.textContent = `${record.source_key} - ${format_number(record.block_count)} affected ${record.block_count === 1 ? "block" : "blocks"}`;
+    list.appendChild(item);
+  });
+  sources_el.replaceChildren(list);
+}
 function render_stats(container, result) {
   render_memory_stats(container, result.memory_usage);
+  render_vector_file_stats(container, result.vector_files);
   render_summary_stats(container, result.totals);
   const collections_el = container.querySelector(".smart-env-stats__collections");
   result.collections?.forEach((stats) => {
@@ -19440,6 +19931,96 @@ function render_memory_stats(container, memory_usage = {}) {
     container.querySelector("[data-memory-utilization]"),
     allocated_bytes ? `${utilization}% utilized` : "No vectors loaded"
   );
+}
+function render_vector_file_stats(container, result = {}) {
+  const summary_el = container.querySelector("[data-vector-files-summary]");
+  const files_el = container.querySelector("[data-vector-files]");
+  if (!files_el) return;
+  const files = result?.files || [];
+  const errors = result?.errors || [];
+  const unknown_size_count = Number(result?.unknown_size_count || 0);
+  const known_size_count = Math.max(0, files.length - unknown_size_count);
+  const file_noun = files.length === 1 ? "file" : "files";
+  let summary_text = `${format_number(files.length)} vector ${file_noun}`;
+  if (known_size_count) {
+    summary_text += ` / ${format_bytes(result.total_bytes)} on disk`;
+  }
+  if (unknown_size_count) {
+    summary_text += ` / ${format_number(unknown_size_count)} ${unknown_size_count === 1 ? "size" : "sizes"} unavailable`;
+  }
+  set_text(summary_el, summary_text);
+  const document_ref = files_el.ownerDocument;
+  const fragment = document_ref.createDocumentFragment();
+  if (!files.length) {
+    fragment.appendChild(create_vector_file_message(
+      document_ref,
+      errors.length ? "No vector files could be read from the configured collections." : "No vector files found.",
+      errors.length ? "error" : "empty"
+    ));
+  } else {
+    files.forEach((file) => {
+      fragment.appendChild(create_vector_file_record(document_ref, file));
+    });
+  }
+  errors.forEach((error) => {
+    fragment.appendChild(create_vector_file_message(
+      document_ref,
+      `${format_collection_name(error.collection_key)}: ${error.message}`,
+      "error"
+    ));
+  });
+  files_el.replaceChildren(fragment);
+}
+function create_vector_file_record(document_ref, file) {
+  const article = document_ref.createElement("article");
+  article.className = "smart-env-stats__vector-file";
+  article.dataset.kind = file.file_kind || "canonical";
+  if (file.active) article.dataset.active = "true";
+  if (file.stat_error) article.dataset.error = "true";
+  const identity = document_ref.createElement("div");
+  identity.className = "smart-env-stats__vector-file-identity";
+  const title = document_ref.createElement("h4");
+  title.textContent = file.configured ? file.model_names.join(" / ") : "Unrecognized model fingerprint";
+  const metadata = document_ref.createElement("div");
+  metadata.className = "smart-env-stats__vector-file-metadata";
+  append_metadata_value(metadata, format_collection_name(file.collection_key));
+  if (file.configured && file.model_keys.length) {
+    append_metadata_value(metadata, file.model_keys.join(" / "));
+  }
+  if (file.fingerprint_type === "legacy") {
+    append_metadata_value(metadata, "Legacy fingerprint");
+  }
+  const file_name = document_ref.createElement("code");
+  file_name.textContent = file.file_name;
+  file_name.title = file.path;
+  metadata.appendChild(file_name);
+  identity.append(title, metadata);
+  const file_stats = document_ref.createElement("div");
+  file_stats.className = "smart-env-stats__vector-file-stats";
+  const status = document_ref.createElement("span");
+  status.className = "smart-env-stats__vector-file-badge";
+  status.dataset.kind = file.active ? "active" : file.file_kind || "canonical";
+  status.textContent = get_vector_file_status_label(file);
+  const size = document_ref.createElement("strong");
+  size.textContent = Number.isFinite(file.size_bytes) ? format_bytes(file.size_bytes) : "Unavailable";
+  const size_detail = document_ref.createElement("span");
+  size_detail.textContent = Number.isFinite(file.size_bytes) ? `${format_number(file.size_bytes)} bytes` : file.stat_error || "File size unavailable";
+  file_stats.append(status, size, size_detail);
+  article.append(identity, file_stats);
+  return article;
+}
+function get_vector_file_status_label(file) {
+  if (file.active) return "Active";
+  if (file.file_kind === "backup") return "Backup";
+  if (file.file_kind === "temporary") return "Temporary";
+  if (file.file_kind === "related") return "Related";
+  return "Stored";
+}
+function create_vector_file_message(document_ref, message, tone = "empty") {
+  const element = document_ref.createElement("div");
+  element.className = `smart-env-stats__vector-files-${tone}`;
+  element.textContent = message;
+  return element;
 }
 function ensure_collection_card(collections_el, collection_key) {
   if (!collections_el) return null;
@@ -19569,6 +20150,24 @@ function set_button_loading(button, loading) {
 function set_text(element, value) {
   if (!element) return;
   element.textContent = value == null ? "" : String(value);
+}
+async function get_vector_file_stats(env) {
+  try {
+    return await collect_vector_file_stats(env, {
+      collection_keys: COLLECTION_KEYS
+    });
+  } catch (error) {
+    console.error("[env_stats] Failed to read vector files", error);
+    return {
+      files: [],
+      errors: [{
+        collection_key: "vector_files",
+        message: error?.message || "Vector files unavailable"
+      }],
+      total_bytes: 0,
+      unknown_size_count: 0
+    };
+  }
 }
 async function get_vector_memory_usage(env) {
   try {
@@ -19719,12 +20318,29 @@ function get_collection_loading_state(env) {
   };
 }
 function get_env_activity_state(env) {
+  if (env?.state === "load_error") {
+    return {
+      kind: "load_error",
+      message: "Smart Env load failed",
+      title: "Smart Environment failed to load. Restart Obsidian to try again.",
+      click_action: "context_menu",
+      indicator_level: "error",
+      progress_value: null,
+      progress_total: null,
+      progress_pct: null,
+      view_title: "Smart Environment failed to load",
+      view_status: "",
+      view_summary: "Restart Obsidian to try again.",
+      view_details: [],
+      view_actions: []
+    };
+  }
   const export_progress = get_export_progress_state(env);
   const import_progress = get_import_progress_state(env);
   const embed_progress = get_embed_progress_state(env);
   const reimport_queue_count = get_reimport_queue_count(env);
-  const version4 = `v${env?.constructor?.version || ""}`;
-  const default_message = `${env?.is_pro ? "Pro" : "Smart"} ${version4}`;
+  const version9 = `v${env?.constructor?.version || ""}`;
+  const default_message = `${env?.is_pro ? "Pro" : "Smart"} ${version9}`;
   if (export_progress?.active) {
     const progress = normalize_number(export_progress.progress);
     const total = normalize_number(export_progress.total);
@@ -19817,7 +20433,7 @@ function get_env_activity_state(env) {
       progress_pct: get_progress_pct(collection_progress_value, collection_progress_total),
       view_title: "Loading Smart Environment",
       view_status: current_collection_label ? `${current_collection_label} \u2022 ${collection_status}` : collection_status,
-      view_summary: current_collection_label ? `Loading collection: ${current_collection_label}.` : "Preparing collections, sources, and shared plugin state.",
+      view_summary: env.obsidian_is_syncing ? "Waiting for Obsidian Sync to finish..." : current_collection_label ? `Loading collection: ${current_collection_label}.` : "Preparing collections, sources, and shared plugin state.",
       view_details: [
         collection_loading.total > 0 ? `${collection_loading.loaded} of ${collection_loading.total} collection${collection_loading.total === 1 ? "" : "s"} loaded.` : "",
         collection_loading.pending > 0 ? `${collection_loading.pending} collection${collection_loading.pending === 1 ? "" : "s"} remaining.` : "",
@@ -19878,23 +20494,25 @@ function get_env_activity_state(env) {
 }
 function should_poll_env_activity(env) {
   const activity_state = get_env_activity_state(env);
+  if (activity_state.kind === "load_error") return false;
   if (get_status_bar_notice_preview(env?.event_logs)) return true;
+  if (activity_state.kind === "not_loaded") return env?.state === "init" && !env.init;
   return [
     "exporting",
     "embed_active",
     "embed_paused",
     "importing",
     "reimporting",
-    "loading",
-    "not_loaded"
+    "loading"
   ].includes(activity_state.kind);
 }
 function get_status_bar_state(env) {
   const notification_count = get_notification_event_count(env?.event_logs);
   const notification_indicator_level = get_notification_indicator_level(env?.event_logs);
   const activity_state = get_env_activity_state(env);
-  const embed_queue_count = get_reimport_queue_count(env);
-  const status_bar_notice_preview = get_status_bar_notice_preview(env?.event_logs);
+  const failed = activity_state.kind === "load_error";
+  const embed_queue_count = failed ? 0 : get_reimport_queue_count(env);
+  const status_bar_notice_preview = failed ? null : get_status_bar_notice_preview(env?.event_logs);
   const can_show_notice_preview = Boolean(status_bar_notice_preview) && !["exporting", "embed_active", "embed_paused", "importing", "reimporting", "loading"].includes(activity_state.kind);
   let title = activity_state.title;
   let indicator_level = activity_state.indicator_level;
@@ -20006,7 +20624,7 @@ async function post_process3(env, container, params = {}) {
     }, 100);
   };
   render_state();
-  if (!live_updates) return container;
+  if (!live_updates || params.signal?.aborted) return container;
   set_polling(should_poll_env_activity(env));
   const disposers = [];
   if (typeof env?.events?.on === "function") {
@@ -20016,7 +20634,11 @@ async function post_process3(env, container, params = {}) {
     set_polling(false);
     if (debounce_timeout) clearTimeout(debounce_timeout);
   });
-  this.attach_disposer(container, disposers);
+  if (params.signal) {
+    params.signal.addEventListener("abort", () => disposers.forEach((dispose) => dispose()), { once: true });
+  } else {
+    this.attach_disposer(container, disposers);
+  }
   return container;
 }
 function set_text2(element, value, params = {}) {
@@ -20059,10 +20681,12 @@ function render_details(details_el, details = []) {
 }
 function render_actions(actions_el, env, action_keys = [], params = {}) {
   actions_el.replaceChildren();
-  const status_action_keys = [
-    ...action_keys,
-    ...env?.state === "loaded" ? ["env_show_stats", "env_browse_smart_plugins"] : []
-  ];
+  const status_action_keys = [...action_keys];
+  if (env?.state === "loaded") {
+    status_action_keys.push("env_show_stats", "env_browse_smart_plugins");
+  } else if (env?.init_smart_secrets && (env.state === "init" || env.state === "loading")) {
+    status_action_keys.push("env_browse_smart_plugins");
+  }
   status_action_keys.forEach((action_key) => {
     const btn = actions_el.ownerDocument.createElement("button");
     btn.type = "button";
@@ -20098,8 +20722,8 @@ function bind_action_button(btn, env, action_key, params = {}) {
   if (["load_env", "resume_embed", "run_reimport"].includes(action_key)) {
     btn.classList.add("smart-env-status-view__btn--primary");
   }
-  btn.addEventListener("click", async () => {
-    await run_action_key(env, action_key, params);
+  btn.addEventListener("click", () => {
+    run_action_key(env, action_key, params).catch((error) => console.error("Status action failed:", action_key, error));
   });
 }
 async function run_action_key(env, action_key, params = {}) {
@@ -20886,7 +21510,7 @@ var EVENTS_CHECKLIST_ITEMS_BY_EVENT_KEY = {
   },
   "connect_pro:request": {
     group: "Connect Pro",
-    milestone: "Connect Pro request received (remote action hit /obsidian-cli).",
+    milestone: "Connect Pro request received (connector Tool action invoked).",
     link: "https://smartconnections.app/connect-pro/?utm_source=milestones#request-flow",
     is_pro: true
   },
@@ -20895,18 +21519,6 @@ var EVENTS_CHECKLIST_ITEMS_BY_EVENT_KEY = {
     group: "Pro",
     milestone: "Connected account (enabled Pro plugins).",
     link: "https://smartconnections.app/pro-plugins/?utm_source=milestones"
-  },
-  "referrals:copied_link": {
-    group: "Pro",
-    milestone: "Copied your referral link to share Pro.",
-    link: "https://smartconnections.app/pro-plugins/?utm_source=milestones#referrals",
-    is_pro: true
-  },
-  "referrals:opened_dashboard": {
-    group: "Pro",
-    milestone: "Opened the referrals dashboard to view bonuses.",
-    link: "https://smartconnections.app/my-referrals/?utm_source=milestones",
-    is_pro: true
   }
 };
 var EVENTS_CHECKLIST_GROUP_ORDER = [
@@ -23080,19 +23692,19 @@ var smart_model_modal_default = ".modal-content.smart-model-modal .setting-compo
 var import_obsidian17 = require("obsidian");
 
 // node_modules/obsidian-smart-env/src/utils/settings_config_utils.js
-function ensure_settings_config(settings_config13, scope) {
+function ensure_settings_config(settings_config12, scope) {
   try {
-    if (typeof settings_config13 === "function") {
-      settings_config13 = settings_config13(scope);
+    if (typeof settings_config12 === "function") {
+      settings_config12 = settings_config12(scope);
     }
   } catch (e) {
     console.error("Error evaluating settings_config function:", e);
-    settings_config13 = { error: { name: "Error", description: `Failed to load settings. ${e.message} (logged to console)` } };
+    settings_config12 = { error: { name: "Error", description: `Failed to load settings. ${e.message} (logged to console)` } };
   }
-  return settings_config13;
+  return settings_config12;
 }
-function build_settings_group_map(settings_config13, scope, default_group_name) {
-  const resolved_settings_config = ensure_settings_config(settings_config13, scope);
+function build_settings_group_map(settings_config12, scope, default_group_name) {
+  const resolved_settings_config = ensure_settings_config(settings_config12, scope);
   return Object.entries(resolved_settings_config || {}).reduce((acc, [key, config]) => {
     const group = config.group || default_group_name;
     if (!acc[group]) acc[group] = {};
@@ -23100,8 +23712,8 @@ function build_settings_group_map(settings_config13, scope, default_group_name) 
     return acc;
   }, { [default_group_name]: {} });
 }
-function resolve_group_settings_config(settings_config13, scope, group_name, default_group_name) {
-  const group_map = build_settings_group_map(settings_config13, scope, default_group_name);
+function resolve_group_settings_config(settings_config12, scope, group_name, default_group_name) {
+  const group_map = build_settings_group_map(settings_config12, scope, default_group_name);
   return group_map[group_name] || {};
 }
 
@@ -23128,12 +23740,15 @@ var SettingGroupPolyfill = class {
     this.groupEl.addClass(class_name);
   }
 };
-function render_settings_config(settings_config13, scope, container, params = {}) {
+function configure_secret_component(component, value, on_change) {
+  component.setValue(String(value || "")).onChange(on_change);
+}
+function render_settings_config(settings_config12, scope, container, params = {}) {
   const {
     default_group_name = "Settings"
   } = params;
-  const settings_config_source = settings_config13;
-  const group_map = build_settings_group_map(settings_config13, scope, default_group_name);
+  const settings_config_source = settings_config12;
+  const group_map = build_settings_group_map(settings_config12, scope, default_group_name);
   const group_params = params.group_params || {};
   const settings_groups = Object.entries(group_map).sort(([a], [b]) => {
     const a_order = group_params[a]?.order ?? Number.POSITIVE_INFINITY;
@@ -23159,14 +23774,8 @@ function render_settings_config(settings_config13, scope, container, params = {}
   });
   return settings_groups;
 }
-function render_settings_group(group_name, scope, settings_config13, container, params = {}) {
-  const settings_config_source = params.settings_config_source || settings_config13;
-  const settings_config_group = params.settings_config_source ? resolve_group_settings_config(
-    settings_config_source,
-    scope,
-    group_name,
-    params.default_group_name || "Settings"
-  ) : settings_config13;
+function render_settings_group(group_name, scope, settings_config12, container, params = {}) {
+  const settings_config_source = params.settings_config_source || settings_config12;
   let SettingGroup;
   try {
     const obsidian_module = require("obsidian");
@@ -23178,13 +23787,12 @@ function render_settings_group(group_name, scope, settings_config13, container, 
   } catch (e) {
     SettingGroup = SettingGroupPolyfill;
   }
-  settings_config13 = settings_config_group;
   const {
     heading_btn = null
   } = params;
-  const render_group = params.settings_config_source ? (group_name2, scope2, settings_config14, container2, group_params) => {
+  const render_group = params.settings_config_source ? (group_name2, scope2, settings_config13, container2, group_params) => {
     const group_config = resolve_group_settings_config(
-      settings_config14,
+      settings_config13,
       scope2,
       group_name2,
       group_params.default_group_name || "Settings"
@@ -23209,7 +23817,7 @@ function render_settings_group(group_name, scope, settings_config13, container, 
     }
   }
   setting_group.setHeading(group_name);
-  for (const [setting_path, setting_config] of Object.entries(settings_config13)) {
+  for (const [setting_path, setting_config] of Object.entries(settings_config12)) {
     if (!setting_config || typeof setting_config !== "object") {
       console.warn(`Invalid setting config for ${setting_path}:`, setting_config);
       continue;
@@ -23223,10 +23831,10 @@ function render_settings_group(group_name, scope, settings_config13, container, 
       if (setting_config.description) {
         setting.setDesc(setting_config.description);
       }
-      const secret_scope = setting_config.secret && scope.secrets;
-      const storage_scope = secret_scope || scope.settings;
-      const get_setting_value = () => secret_scope ? secret_scope.$get(setting_path) : get_by_path(storage_scope, setting_path);
-      const set_setting_value = (value) => secret_scope ? secret_scope.$set(setting_path, value) : set_by_path(storage_scope, setting_path, value);
+      const get_setting_value = () => get_by_path(scope.settings, setting_path);
+      const set_setting_value = (value) => {
+        set_by_path(scope.settings, setting_path, value);
+      };
       switch (setting_config.type) {
         case "button":
           setting.addButton((btn) => {
@@ -23260,8 +23868,16 @@ function render_settings_group(group_name, scope, settings_config13, container, 
         case "text":
           setting.addText((text) => {
             text.setValue(String(get_setting_value() || ""));
+            let debounce_timeout;
             text.onChange((value) => {
-              set_setting_value(value);
+              if (!setting_config.debounce_ms) {
+                set_setting_value(value);
+                return;
+              }
+              if (debounce_timeout) clearTimeout(debounce_timeout);
+              debounce_timeout = setTimeout(() => {
+                set_setting_value(value);
+              }, setting_config.debounce_ms);
             });
           });
           break;
@@ -23272,6 +23888,26 @@ function render_settings_group(group_name, scope, settings_config13, container, 
             text.onChange((value) => {
               set_setting_value(value);
             });
+          });
+          break;
+        case "secret":
+          setting.addComponent((container_el) => {
+            configure_secret_component(
+              new import_obsidian17.SecretComponent(scope.env.obsidian_app, container_el),
+              get_setting_value(),
+              async (value) => {
+                set_setting_value(value);
+                if (typeof setting_config.callback === "function") {
+                  await handle_config_callback(
+                    setting,
+                    value,
+                    setting_config.callback,
+                    { scope }
+                  );
+                  rerender_settings_group();
+                }
+              }
+            );
           });
           break;
         case "number":
@@ -23413,14 +24049,14 @@ function create_settings_group_rerender(scope, params = {}) {
   const {
     container,
     group_name,
-    settings_config: settings_config13,
+    settings_config: settings_config12,
     group_params = {},
     render_group
   } = params;
   return () => {
-    if (!container || typeof render_group !== "function") return null;
+    if (!container || container.isConnected === false || typeof render_group !== "function") return null;
     container.replaceChildren();
-    return render_group(group_name, scope, settings_config13, container, group_params);
+    return render_group(group_name, scope, settings_config12, container, group_params);
   };
 }
 
@@ -23655,6 +24291,11 @@ var provider_options = {
       disabled: true
     },
     {
+      label: "PRO: Groq (cloud)",
+      value: "groq",
+      disabled: true
+    },
+    {
       label: "PRO: xAI Grok (cloud)",
       value: "xai",
       disabled: true
@@ -23827,11 +24468,11 @@ async function post_process9(env, container, params) {
     const default_settings_config = {};
     for (const models_collection of models_collections) {
       if (!models_collection.default) continue;
-      const settings_config13 = ensure_settings_config(
+      const settings_config12 = ensure_settings_config(
         models_collection.env_config.settings_config,
         models_collection
       );
-      const default_setting = settings_config13.default_model_key;
+      const default_setting = settings_config12.default_model_key;
       if (!default_setting) continue;
       default_settings_config[`${models_collection.collection_key}.default_model_key`] = default_setting;
     }
@@ -24068,25 +24709,25 @@ async function render12(env, opts = {}) {
   const html = await build_html10.call(this, env, opts);
   const frag = this.create_doc_fragment(html);
   const container = frag.firstElementChild;
-  post_process10.call(this, env, container, opts);
+  post_process10.call(this, env, container, opts).catch(console.error);
   return container;
 }
 async function post_process10(env, container, opts = {}) {
-  const settings_config13 = {
-    re_import_wait_time,
-    folder_exclusions,
-    view_exclusions,
-    re_import_sources
+  const { loaded = env.state === "loaded", actions_only, preferences, extra_exclusions } = opts;
+  const settings_config12 = {
+    ...!actions_only && { re_import_wait_time, ...preferences },
+    ...loaded && { folder_exclusions, ...extra_exclusions, view_exclusions, re_import_sources }
   };
-  render_settings_config(settings_config13, env, container, {
-    default_group_name: "Sources",
-    heading_btn: {
+  render_settings_config(settings_config12, env, container, {
+    default_group_name: actions_only ? "Source data" : "Sources",
+    heading_btn: !actions_only && {
       btn_icon: "help-circle",
       callback: () => {
         window.open("https://smartconnections.app/smart-environment/settings/?utm_source=source-settings", "_external");
       }
     }
   });
+  if (!loaded) return container;
   const disposers = [];
   disposers.push(env.events?.on("model:changed", highlight_reset_data(env, container)));
   this.attach_disposer(container, disposers);
@@ -24225,7 +24866,7 @@ async function post_process11(model, container, params = {}) {
 }
 
 // node_modules/obsidian-smart-env/src/components/settings/style.css
-var style_default = ".sc-env-settings-container {\n  margin: 1rem 0;\n}\n\n.smart-env-settings-header {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  margin-bottom: 0.5rem;\n}\n\n.toggle-env-settings-btn {\n  cursor: pointer;\n}\n\n\n.setting-group .setting-items .setting-item.env-setting-highlight {\n  border: 1px solid var(--color-accent);\n  background-color: var(--interactive-hover);\n  padding: 0.5rem;\n  margin: 0.5rem 0;\n}\n\n.settings-group {\n  .setting-item {\n    border-top: none;\n  }\n}\n\n.sc-inline-confirm-row {\n  display: flex;\n  align-items: center;\n  gap: 0.5rem;\n  margin-top: 0.5rem;\n}\n\n.gitignore-exclusion-source {\n  font-size: 0.8em !important;\n  color: var(--nav-item-color) !important;\n  background: var(--background-modifier-hover);\n  border-radius: 6px;\n  padding: 0.1rem 0.3rem;\n}\n\n.smart-fuzzy-header {\n  max-height: 300px;\n  overflow-y: auto;\n}";
+var style_default = ".sc-env-settings-container {\n  margin: 1rem 0;\n}\n\n.smart-env-settings-header {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  margin-bottom: 0.5rem;\n}\n\n.toggle-env-settings-btn {\n  cursor: pointer;\n}\n\n\n.setting-group .setting-items .setting-item.env-setting-highlight {\n  border: 1px solid var(--color-accent);\n  background-color: var(--interactive-hover);\n  padding: 0.5rem;\n  margin: 0.5rem 0;\n}\n\n.settings-group {\n  .setting-item {\n    border-top: none;\n  }\n}\n\n.sc-inline-confirm-row {\n  display: flex;\n  align-items: center;\n  gap: 0.5rem;\n  margin-top: 0.5rem;\n}\n\n.gitignore-exclusion-source {\n  font-size: 0.8em !important;\n  color: var(--nav-item-color) !important;\n  background: var(--background-modifier-hover);\n  border-radius: 6px;\n  padding: 0.1rem 0.3rem;\n}\n\n.smart-fuzzy-header {\n  max-height: 300px;\n  overflow-y: auto;\n}\n\n.sc-excluded-folders-header {\n  overflow: auto;\n}";
 
 // node_modules/obsidian-smart-env/src/components/settings/smart_env.js
 async function build_html12(env, params = {}) {
@@ -24246,15 +24887,26 @@ async function render14(env, params = {}) {
   const html = await build_html12.call(this, env, params);
   const frag = this.create_doc_fragment(html);
   const container = frag.firstElementChild;
-  post_process12.call(this, env, container, params);
+  post_process12.call(this, env, container, params).catch(console.error);
   return container;
 }
 async function post_process12(env, container, opts = {}) {
   const models_container = container.querySelector(".models-container");
   const sources_container = container.querySelector(".sources-container");
   const notifications_container = container.querySelector(".notifications-container");
-  render_if_available.call(this, "settings_env_sources", env, sources_container);
-  render_if_available.call(this, "settings_env_models", env, models_container);
+  const render_sources = (opts2) => render_if_available("settings_env_sources", env, sources_container.createDiv(), opts2).catch(console.error);
+  const render_models = () => render_if_available("settings_env_models", env, models_container).catch(console.error);
+  const loaded = env.state === "loaded";
+  render_sources({ loaded });
+  if (loaded) render_models();
+  else opts.render_after_load(
+    models_container,
+    "Load Smart Environment to manage models and exclusions or to reset data.",
+    () => {
+      render_sources({ loaded: true, actions_only: true });
+      render_models();
+    }
+  );
   render_settings_config(
     env.event_logs.settings_config,
     env.event_logs,
@@ -24265,15 +24917,10 @@ async function post_process12(env, container, opts = {}) {
   );
   return container;
 }
-function render_if_available(component_key, env, container) {
-  if (env.config.components[component_key]) {
-    const placeholder = this.create_doc_fragment(`<div data-component="${component_key}"></div>`).firstElementChild;
-    container.appendChild(placeholder);
-    env.smart_components.render_component(component_key, env).then((comp_el) => {
-      this.empty(placeholder);
-      placeholder.appendChild(comp_el);
-    });
-  }
+async function render_if_available(component_key, env, container, opts) {
+  if (!env.config.components[component_key]) return;
+  const el = await env.smart_components.render_component(component_key, env, opts);
+  container.appendChild(el);
 }
 
 // node_modules/obsidian-smart-env/src/utils/smart-context/copy_actions.js
@@ -24535,7 +25182,7 @@ async function post_process14(ctx, container, opts = {}) {
       ctx.env.smart_components.render_component("smart_context_actions", ctx, opts),
       ctx.env.smart_components.render_component("smart_context_tree", ctx, opts)
     ];
-    if (ctx.env._config.components.smart_context_rules_list) {
+    if (ctx.env.config.components?.smart_context_rules_list) {
       component_renderers.push(ctx.env.smart_components.render_component("smart_context_rules_list", ctx, opts));
     }
     const [actions, tree, rules] = await Promise.all(component_renderers);
@@ -25091,207 +25738,13 @@ function remove_tree_item_from_ui(tree_item_el) {
 }
 
 // node_modules/obsidian-smart-env/src/components/smart-plugins/list.js
-var import_obsidian27 = require("obsidian");
+var import_obsidian28 = require("obsidian");
 
 // node_modules/obsidian-smart-env/src/utils/smart_plugins.js
 var import_obsidian26 = require("obsidian");
-function get_smart_server_url() {
-  if (typeof window !== "undefined" && window.SMART_SERVER_URL_OVERRIDE) {
-    return window.SMART_SERVER_URL_OVERRIDE;
-  }
-  return "https://connect.smartconnections.app";
-}
-var install_file_names = ["manifest.json", "main.js", "styles.css"];
-async function write_files_with_adapter(adapter, baseFolder, files) {
-  const hasWriteBinary = typeof adapter.writeBinary === "function";
-  if (!await adapter.exists(baseFolder)) {
-    await adapter.mkdir(baseFolder);
-  }
-  for (const { fileName, data, accessed_at } of files) {
-    const fullPath = baseFolder + "/" + fileName;
-    if (hasWriteBinary) {
-      await adapter.writeBinary(fullPath, data, { ctime: accessed_at, mtime: accessed_at });
-    } else {
-      const text = new TextDecoder("utf-8").decode(data);
-      await adapter.write(fullPath, text, { ctime: accessed_at, mtime: accessed_at });
-    }
-  }
-}
-async function authenticated_smart_plugins_request(params = {}) {
-  const request_path = String(params.path || "").trim();
-  if (!request_path) {
-    throw new Error("path required");
-  }
-  const token = String(params.token || "").trim();
-  const headers = {
-    ...params.headers || {}
-  };
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  const url = request_path.startsWith("http") ? request_path : `${get_smart_server_url()}${request_path}`;
-  return await (0, import_obsidian26.requestUrl)({
-    url,
-    method: params.method || "POST",
-    headers,
-    body: params.body,
-    contentType: params.contentType,
-    throw: false
-  });
-}
-async function fetch_plugin_file(repo_name, token, params = {}) {
-  const file = String(params.file || "").trim();
-  if (!file) {
-    throw new Error("file required");
-  }
-  const body = {
-    repo: repo_name,
-    file
-  };
-  const version4 = String(params.version || "").trim();
-  if (version4) {
-    body.version = version4;
-  }
-  const resp = await authenticated_smart_plugins_request({
-    token,
-    path: "/plugin_download",
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(body)
-  });
-  if (resp.status !== 200) {
-    throw new Error(
-      get_response_message(resp) || `plugin_download error ${resp.status}`
-    );
-  }
-  return resp;
-}
-function get_response_header_value(response, header_name) {
-  const normalized_header_name = String(header_name || "").trim().toLowerCase();
-  if (!normalized_header_name) return "";
-  const headers = response?.headers;
-  if (!headers) return "";
-  if (typeof headers.get === "function") {
-    return String(
-      headers.get(header_name) || headers.get(normalized_header_name) || ""
-    ).trim();
-  }
-  if (Array.isArray(headers)) {
-    const match = headers.find(([key]) => {
-      return String(key || "").trim().toLowerCase() === normalized_header_name;
-    });
-    return String(match?.[1] || "").trim();
-  }
-  if (typeof headers === "object") {
-    const key = Object.keys(headers).find((candidate_key) => {
-      return String(candidate_key || "").trim().toLowerCase() === normalized_header_name;
-    });
-    return String(key && headers[key] || "").trim();
-  }
-  return "";
-}
-function normalize_positive_epoch_ms(value) {
-  const numeric_value = Number(value);
-  if (!Number.isFinite(numeric_value) || numeric_value <= 0) {
-    return null;
-  }
-  return Math.round(numeric_value);
-}
-function get_plugin_file_text(response, file_name) {
-  if (typeof response?.text === "string" && response.text.length) {
-    return response.text;
-  }
-  if (response?.arrayBuffer instanceof ArrayBuffer) {
-    return new TextDecoder("utf-8").decode(response.arrayBuffer);
-  }
-  if (file_name === "manifest.json" && response?.json) {
-    return JSON.stringify(response.json, null, 2);
-  }
-  return "";
-}
-function build_plugin_file_record(file_name, response) {
-  return {
-    fileName: file_name,
-    data: new TextEncoder().encode(get_plugin_file_text(response, file_name)),
-    accessed_at: normalize_positive_epoch_ms(
-      get_response_header_value(response, "accessed_at")
-    ) || Date.now()
-  };
-}
-async function enable_plugin(app2, plugin_id) {
-  await app2.plugins.enablePlugin(plugin_id);
-  app2.plugins.enabledPlugins.add(plugin_id);
-  app2.plugins.requestSaveConfig();
-  app2.plugins.loadManifests();
-}
-async function disable_plugin(app2, plugin_id) {
-  app2.plugins.enabledPlugins.delete(plugin_id);
-  app2.plugins.requestSaveConfig();
-}
-function get_oauth_storage_prefix(app2) {
-  const vault_name = app2?.vault?.getName?.() || "";
-  const safe = vault_name.toLowerCase().replace(/[^a-z0-9]/g, "_");
-  return `${safe}_smart_plugins_oauth_`;
-}
-function get_response_json(response) {
-  return response?.json && typeof response.json === "object" ? response.json : {};
-}
-function get_response_message(response) {
-  return String(
-    get_response_json(response)?.message || get_response_json(response)?.error || response?.text || ""
-  ).trim();
-}
-async function fetch_server_plugin_list(token) {
-  const resp = await authenticated_smart_plugins_request({
-    token,
-    path: "/plugin_list",
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({})
-  });
-  if (resp.status !== 200) {
-    return {
-      list: [],
-      sub_exp: null,
-      status: resp.status,
-      message: get_response_message(resp)
-    };
-  }
-  const response_json = get_response_json(resp);
-  return {
-    ...response_json,
-    status: resp.status,
-    message: String(response_json?.message || "").trim()
-  };
-}
-async function fetch_referral_stats(params = {}) {
-  const token = String(params.token || "").trim();
-  if (!token) return { ok: false, error: "missing_token" };
-  const resp = await authenticated_smart_plugins_request({
-    token,
-    path: "/api/referrals/stats",
-    method: "GET"
-  });
-  if (resp.status === 401) {
-    return {
-      ok: false,
-      message: get_response_message(resp) || "Invalid or expired token. Please log in again."
-    };
-  }
-  if (resp.status !== 200) {
-    throw new Error(
-      get_response_message(resp) || `referrals stats error ${resp.status}`
-    );
-  }
-  return get_response_json(resp);
-}
 
 // node_modules/obsidian-smart-env/src/utils/smart_plugins_state.js
-var MIN_COMPATIBLE_SMART_ENV_VERSION = "3.0.0";
+var MIN_COMPATIBLE_SMART_ENV_VERSION2 = "3.0.0";
 var pro_plugin_ids_without_pro_in_name = /* @__PURE__ */ new Set(["smart-file-nav"]);
 function infer_installed_plugin_type(params = {}) {
   const plugin_id = String(params.plugin_id || "").trim();
@@ -25300,6 +25753,83 @@ function infer_installed_plugin_type(params = {}) {
   }
   const manifest_name = String(params.manifest_name || "");
   return manifest_name.includes("Pro") ? "pro" : "core";
+}
+function resolve_installed_type(params = {}) {
+  const pending_item_type = String(params.pending_install?.item_type || "").trim();
+  if (["core", "pro"].includes(pending_item_type)) return pending_item_type;
+  if (!params.manifest) return null;
+  const plugin_group = params.plugin_group || {};
+  const has_core_plugin = Boolean(plugin_group.core);
+  const has_pro_plugin = Boolean(plugin_group.pro);
+  const has_core_track = plugin_group.has_core_track === true || has_core_plugin;
+  if (has_pro_plugin && !has_core_track) return "pro";
+  if (has_core_plugin && !has_pro_plugin) return "core";
+  if (!has_core_plugin && !has_pro_plugin) return null;
+  return infer_installed_plugin_type({
+    plugin_id: params.manifest?.id,
+    manifest_name: params.manifest?.name
+  });
+}
+function normalize_positive_epoch_ms(value) {
+  const numeric_value = Number(value);
+  if (!Number.isFinite(numeric_value) || numeric_value <= 0) {
+    return null;
+  }
+  return Math.round(numeric_value);
+}
+function normalize_release_version(value) {
+  return String(value || "").trim().replace(/^v/i, "");
+}
+function matches_plugin_release(manifest, { plugin_id, version: version9, item_type, has_core_track, dir }) {
+  return Boolean(manifest && plugin_id) && manifest.id === plugin_id && (!dir || !manifest.dir || manifest.dir === dir) && normalize_release_version(manifest.version) === normalize_release_version(version9) && (!has_core_track || infer_installed_plugin_type({ plugin_id, manifest_name: manifest.name }) === item_type);
+}
+function plugin_recovery_required(env) {
+  const { manifests, enabledPlugins } = env.obsidian_app.plugins;
+  return Boolean(env.smart_plugins_recovery_required || !manifests || enabledPlugins.size && !Object.keys(manifests).length);
+}
+function is_current_plugin_env(env, app2) {
+  return env.obsidian_app === app2 && env.state !== "superceded" && (!env.global_ref?.smart_env || env.global_ref.smart_env === env);
+}
+function get_plugin_install_state(env, plugin_id, plugin_group) {
+  const plugins = env.obsidian_app.plugins;
+  const manifest = plugins.manifests?.[plugin_id];
+  const pending = env.pending_plugin_installs?.[plugin_id];
+  return {
+    id: manifest?.id,
+    dir: manifest?.dir,
+    type: resolve_installed_type({ manifest, plugin_group }),
+    version: normalize_release_version(manifest?.version),
+    pending_type: pending?.item_type,
+    pending_version: normalize_release_version(pending?.version),
+    enabled: plugins.enabledPlugins.has(plugin_id)
+  };
+}
+function is_plugin_selection_current(env, plugin_id, group, selection, app2 = env.obsidian_app) {
+  if (!app2?.plugins?.manifests || !is_current_plugin_env(env, app2)) return false;
+  const now = get_plugin_install_state(env, plugin_id, group);
+  return Object.keys(selection).every((key) => selection[key] === now[key]);
+}
+function plugin_is_running(app2, plugin_id) {
+  const instance = app2.plugins.plugins?.[plugin_id];
+  return Boolean(instance && instance._loaded !== false);
+}
+function plugin_is_active(env, plugin_id) {
+  const app2 = env.obsidian_app;
+  const state = env.plugin_states?.[plugin_id];
+  if (state === "deferred" || !plugin_is_running(app2, plugin_id)) return false;
+  const records = env.smart_env_configs;
+  if (!records) return state === "loaded";
+  const instance = app2.plugins.plugins[plugin_id];
+  return Object.values(records).some((record) => record?.main === instance);
+}
+function plugin_disable_pending(env, plugin_id) {
+  const app2 = env.obsidian_app;
+  return !app2.plugins.enabledPlugins.has(plugin_id) && (plugin_is_active(env, plugin_id) || Boolean(env.pending_plugin_installs?.[plugin_id]) && plugin_is_running(app2, plugin_id));
+}
+function plugin_reload_required(env, plugin_id, installed_version) {
+  const app2 = env.obsidian_app;
+  const running = plugin_is_running(app2, plugin_id) && app2.plugins.plugins[plugin_id].manifest?.version;
+  return Boolean(env.smart_plugins_recovery_required || plugin_disable_pending(env, plugin_id) || env.pending_plugin_installs?.[plugin_id] || env.plugin_states?.[plugin_id] === "deferred" || running && installed_version && normalize_release_version(running) !== normalize_release_version(installed_version));
 }
 function should_block_pro_install(params = {}) {
   return String(params.item_type || "").trim() === "pro" && params.is_entitled !== true;
@@ -25321,10 +25851,7 @@ function should_offer_plugin_update(params = {}) {
   if (!server_version || !installed_version) {
     return false;
   }
-  if (typeof params.compare_versions !== "function") {
-    return false;
-  }
-  return params.compare_versions(server_version, installed_version) > 0;
+  return compare_versions(server_version, installed_version) > 0;
 }
 function should_signal_outdated_env_compatibility(params = {}) {
   const item_type = String(params.item_type || "").trim();
@@ -25403,20 +25930,8 @@ function compute_plugin_list_item_state(params = {}) {
   const installed_type = String(params.installed_type || "").trim();
   const display_item_type = String(params.display_item_type || "").trim() || (has_pro_plugin ? "pro" : "core");
   const track_states = {
-    core: compute_plugin_track_state({
-      ...params,
-      has_core_plugin,
-      has_pro_plugin,
-      installed_type,
-      item_type: "core"
-    }),
-    pro: compute_plugin_track_state({
-      ...params,
-      has_core_plugin,
-      has_pro_plugin,
-      installed_type,
-      item_type: "pro"
-    })
+    core: compute_plugin_track_state({ ...params, item_type: "core" }),
+    pro: compute_plugin_track_state({ ...params, item_type: "pro" })
   };
   let row = null;
   if (has_group_ui) {
@@ -25429,65 +25944,303 @@ function compute_plugin_list_item_state(params = {}) {
     track_states
   };
 }
-function get_install_enable_behavior(params = {}) {
-  const was_installed = params.was_installed === true;
-  return {
-    should_enable_after_install: !was_installed
-  };
-}
-function has_outdated_smart_env_version(version4 = "") {
-  const normalized_version = String(version4 || "").trim();
+function has_outdated_smart_env_version(version9 = "") {
+  const normalized_version = String(version9 || "").trim();
   if (!normalized_version) return false;
   return compare_versions(
     normalized_version,
-    MIN_COMPATIBLE_SMART_ENV_VERSION
+    MIN_COMPATIBLE_SMART_ENV_VERSION2
   ) < 0;
 }
 
-// node_modules/obsidian-smart-env/src/components/smart-plugins/style.css
-var style_default2 = '.smart-env-pro-plugins-modal .pro-plugins-container {\n  width: 100%;\n  min-width: 0;\n  padding-bottom: var(--size-4-4);\n  color: var(--text-normal);\n  font-weight: var(--font-normal);\n}\n\n.smart-env-pro-plugins-modal .pro-plugins-container > .smart-plugins-store {\n  display: flex;\n  flex-direction: column;\n  gap: var(--size-4-3);\n  margin: 0;\n\n  .smart-plugins-intro {\n    display: grid;\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n    gap: var(--size-4-3);\n    margin: 0;\n    padding: var(--size-4-2) 0 var(--size-4-4);\n    border-bottom: 1px solid var(--background-modifier-border);\n  }\n\n  .smart-plugins-track-guide-item {\n    display: grid;\n    grid-template-columns: max-content minmax(0, 1fr);\n    align-items: start;\n    gap: var(--size-4-2);\n    min-width: 0;\n    color: var(--text-muted);\n    font-size: var(--font-ui-small);\n    line-height: var(--line-height-normal);\n  }\n\n  .smart-plugins-track-guide-item + .smart-plugins-track-guide-item {\n    padding-left: var(--size-4-3);\n    border-left: 1px solid var(--background-modifier-border);\n  }\n\n  .smart-plugins-track-guide-copy {\n    min-width: 0;\n  }\n\n  .smart-plugins-track-guide-copy a {\n    color: var(--text-accent);\n  }\n\n  .smart-plugins-footer {\n    max-width: 88ch;\n    margin: 0;\n    color: var(--text-muted);\n    font-size: var(--font-ui-small);\n    line-height: var(--line-height-normal);\n  }\n\n  .smart-plugins-marketing-section {\n    display: flex;\n    flex-direction: column;\n    gap: var(--size-4-3);\n    margin-top: var(--size-4-3);\n    padding-top: var(--size-4-4);\n    border-top: 1px solid var(--background-modifier-border);\n  }\n\n  .smart-plugins-marketing-title {\n    color: var(--text-normal);\n    font-size: var(--font-ui-medium);\n    font-weight: var(--font-semibold);\n  }\n\n  .smart-plugins-referral {\n    overflow: hidden;\n    border: 1px solid var(--background-modifier-border);\n    border-radius: var(--radius-l);\n    background: var(--background-primary-alt);\n  }\n\n  .smart-plugins-referral:empty {\n    display: none;\n  }\n\n  .smart-plugins-referral .setting-item {\n    margin: 0;\n    padding: var(--size-4-3) var(--size-4-4);\n    border: 0;\n    background: transparent;\n  }\n\n  .smart-plugins-referral .setting-item + .setting-item {\n    border-top: 1px solid var(--background-modifier-border);\n  }\n\n  .smart-plugins-referral .setting-item-info {\n    min-width: 0;\n  }\n\n  .smart-plugins-login {\n    min-width: 0;\n\n    .setting-item {\n      display: flex;\n      flex-wrap: wrap;\n      align-items: center;\n      gap: var(--size-4-3) var(--size-4-4);\n      margin: 0;\n      padding: var(--size-4-3) var(--size-4-4);\n      border: 1px solid var(--background-modifier-border);\n      border-radius: var(--radius-l);\n      background: var(--background-secondary);\n    }\n\n    .setting-item-info {\n      flex: 1 1 28rem;\n      min-width: 0;\n    }\n\n    .setting-item-name {\n      font-size: var(--font-ui-medium);\n      font-weight: var(--font-medium);\n    }\n\n    .setting-item-description {\n      margin: 0;\n      color: var(--text-muted);\n      line-height: var(--line-height-normal);\n    }\n\n    .setting-item-control {\n      flex: 0 1 auto;\n      margin-left: auto;\n    }\n  }\n\n  .smart-plugins-login-actions {\n    display: flex;\n    flex-direction: column;\n    align-items: flex-end;\n    gap: var(--size-2-2);\n  }\n\n  .smart-plugins-login-alternative,\n  .smart-plugins-login-linux-note,\n  .smart-plugins-login-manual {\n    color: var(--text-muted);\n    font-size: var(--font-ui-small);\n    line-height: var(--line-height-normal);\n  }\n\n  .smart-plugins-login-alternative {\n    margin: 0;\n  }\n\n  .smart-plugins-login-linux-note {\n    margin-top: var(--size-2-2);\n  }\n\n  .smart-plugins-login-alternative a,\n  .smart-plugins-login-linux-note a {\n    color: var(--text-accent);\n  }\n\n  .smart-plugins-login-manual {\n    width: min(32rem, 100%);\n    margin: 0;\n    padding: var(--size-4-3);\n    border: 1px solid var(--background-modifier-border);\n    border-radius: var(--radius-m);\n    background: var(--background-primary-alt);\n  }\n\n  .smart-plugins-login-manual-instructions {\n    margin-bottom: var(--size-2-2);\n    color: var(--text-muted);\n    font-size: var(--font-ui-small);\n  }\n\n  .smart-plugins-login-manual-controls {\n    display: flex;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: var(--size-2-2);\n  }\n\n  .smart-plugins-login-manual-input {\n    flex: 1 1 240px;\n    min-width: 0;\n    font-size: var(--font-ui-small);\n  }\n\n  .smart-plugins-server-message {\n    margin: 0;\n    border-radius: var(--radius-l);\n\n    .callout-content,\n    .callout-content > :first-child {\n      margin-block-start: 0;\n    }\n\n    .callout-content > :last-child {\n      margin-block-end: 0;\n    }\n\n    .callout-icon svg {\n      width: 16px;\n      height: 16px;\n    }\n  }\n\n  .smart-plugins-section {\n    min-width: 0;\n  }\n\n  .smart-plugins-section + .smart-plugins-section {\n    margin-top: var(--size-4-2);\n  }\n\n  .smart-plugins-official-list,\n  .smart-plugins-experimental-list {\n    display: flex;\n    flex-direction: column;\n    gap: var(--size-4-2);\n    min-width: 0;\n  }\n\n  .smart-plugins-official-list > .smart-plugins-item-group,\n  .smart-plugins-experimental-list > .smart-plugins-item-group {\n    margin-block: 0;\n  }\n\n  .smart-plugins-experimental-section {\n    padding-top: var(--size-4-5);\n    border-top: 1px solid var(--background-modifier-border);\n  }\n\n  .smart-plugins-section-title {\n    color: var(--text-normal);\n    font-size: var(--font-ui-medium);\n    font-weight: var(--font-semibold);\n  }\n\n  .smart-plugins-section-description {\n    margin-top: var(--size-2-2);\n    color: var(--text-muted);\n    font-size: var(--font-ui-small);\n    line-height: var(--line-height-normal);\n  }\n\n  .smart-plugins-experimental-list {\n    margin-top: var(--size-4-3);\n  }\n\n  .smart-plugins-item-group {\n    min-width: 0;\n    margin: 0;\n\n    > .setting-items {\n      padding: 0;\n      overflow: hidden;\n      border: 1px solid var(--background-modifier-border);\n      border-radius: var(--radius-l);\n      background: var(--background-secondary);\n      transition: border-color 120ms ease;\n    }\n\n    &:hover > .setting-items {\n      border-color: var(--background-modifier-border-hover);\n    }\n  }\n\n  .pro-plugins-list-item {\n    display: flex;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: var(--size-4-2) var(--size-4-4);\n    width: 100%;\n    min-width: 0;\n    border: 0;\n    background: transparent;\n    transition: background-color 120ms ease;\n\n    &:hover {\n      background: var(--background-modifier-hover);\n    }\n\n    > .setting-item-info {\n      flex: 1 1 30rem;\n      min-width: 0;\n      padding: 0;\n    }\n\n    > .setting-item-control {\n      flex: 0 1 auto;\n      min-width: 0;\n      max-width: 100%;\n      margin-left: auto;\n      padding: 0;\n    }\n\n    .setting-item-name {\n      display: flex;\n      flex-wrap: wrap;\n      align-items: center;\n      color: var(--text-normal);\n      font-size: var(--font-ui-medium);\n      font-weight: var(--font-semibold);\n      line-height: var(--line-height-tight);\n    }\n  }\n\n  .smart-plugins-item-group > .setting-items > .pro-plugins-list-item {\n    padding: var(--size-4-3) var(--size-4-4);\n  }\n\n  .smart-plugins-item-group-combined {\n    .setting-items > .pro-plugins-list-item + .pro-plugins-list-item {\n      border-top: 1px solid var(--background-modifier-border);\n    }\n\n    .pro-plugins-list-item[data-row-control-state="included_in_pro"] {\n      gap: var(--size-2-2) var(--size-4-3);\n      padding-block: var(--size-4-2);\n      background: var(--background-primary-alt);\n    }\n\n    .pro-plugins-list-item[data-row-control-state="included_in_pro"]\n      > .setting-item-info {\n      display: grid;\n      grid-template-columns: max-content minmax(0, 1fr);\n      align-items: baseline;\n      column-gap: var(--size-4-2);\n    }\n\n    .pro-plugins-list-item[data-row-control-state="included_in_pro"]\n      .setting-item-name {\n      grid-column: 1;\n    }\n\n    .pro-plugins-list-item[data-row-control-state="included_in_pro"]\n      .smart-plugins-item-meta {\n      grid-column: 2;\n      margin: 0;\n    }\n\n    .pro-plugins-list-item[data-row-control-state="included_in_pro"]\n      .smart-plugins-item-description {\n      grid-column: 1 / -1;\n      margin-top: var(--size-2-1);\n      overflow: hidden;\n      text-overflow: ellipsis;\n      white-space: nowrap;\n    }\n\n    .pro-plugins-list-item[data-row-control-state="included_in_pro"]:hover {\n      background: var(--background-modifier-hover);\n    }\n  }\n\n  .smart-plugins-item-icon {\n    display: inline-flex;\n    flex: 0 0 auto;\n    align-items: center;\n    justify-content: center;\n    width: 1.1em;\n    height: 1.1em;\n    margin-right: var(--size-2-2);\n    color: var(--text-muted);\n\n    svg {\n      width: 100%;\n      height: 100%;\n    }\n  }\n\n  .smart-plugins-item-title {\n    min-width: 0;\n  }\n\n  .smart-plugins-item-meta {\n    margin-top: 0;\n    color: var(--text-faint);\n    font-size: var(--font-ui-smaller);\n    line-height: var(--line-height-tight);\n  }\n\n  .smart-plugins-item-description {\n    min-width: 0;\n    margin-top: var(--size-2-1);\n    color: var(--text-muted);\n    font-size: var(--font-ui-smaller);\n    line-height: var(--line-height-normal);\n    overflow-wrap: anywhere;\n\n    > :first-child {\n      margin-block-start: 0;\n    }\n\n    > :last-child {\n      margin-block-end: 0;\n    }\n\n    > p {\n      margin-block: 0;\n    }\n  }\n\n  .smart-plugins-item-subscription-state {\n    margin-top: var(--size-2-2);\n    color: var(--text-muted);\n    font-size: var(--font-ui-small);\n  }\n\n  .smart-plugins-list-item-controls {\n    display: flex;\n    flex-wrap: wrap;\n    align-items: center;\n    justify-content: flex-end;\n    gap: var(--size-4-2);\n    max-width: 100%;\n\n    > button:not(.smart-plugins-menu-button) {\n      white-space: nowrap;\n    }\n  }\n\n  .smart-plugins-toggle-control {\n    display: inline-flex;\n    align-items: center;\n    gap: var(--size-2-2);\n    min-height: var(--input-height);\n    padding-left: var(--size-4-2);\n    border-left: 1px solid var(--background-modifier-border);\n  }\n\n  .smart-plugins-toggle-label {\n    color: var(--text-muted);\n    font-size: var(--font-ui-small);\n    white-space: nowrap;\n  }\n\n  .smart-plugins-toggle-control:first-child {\n    padding-left: 0;\n    border-left: 0;\n  }\n\n  .pro-plugins-list-item:is(\n    [data-row-control-state="loaded"],\n    [data-row-control-state="installed"],\n    [data-row-control-state="update_available"],\n    [data-row-control-state="deferred"],\n    [data-row-control-state="outdated_env"]\n  ) .smart-plugins-toggle-label {\n    display: none;\n  }\n\n  .core-installed-text {\n    display: inline-flex;\n    align-items: center;\n    gap: var(--size-2-1);\n    min-height: var(--input-height);\n    max-width: 100%;\n    padding: 0 var(--size-4-2);\n    border: 1px solid var(--background-modifier-border);\n    border-radius: var(--radius-s);\n    background: var(--background-primary-alt);\n    color: var(--text-muted);\n    font-size: var(--font-ui-small);\n    line-height: var(--line-height-tight);\n    text-align: left;\n    white-space: nowrap;\n  }\n\n  .pro-plugins-list-item:is(\n    [data-row-control-state="loaded"],\n    [data-row-control-state="installed"],\n    [data-row-control-state="can_enable"],\n    [data-row-control-state="update_available"]\n  ) .core-installed-text {\n    min-height: auto;\n    padding: 0 var(--size-2-1);\n    border-color: transparent;\n    background: transparent;\n  }\n\n  .pro-plugins-list-item[data-row-control-state="loaded"]\n    .core-installed-text::before {\n    width: 6px;\n    height: 6px;\n    border-radius: 50%;\n    background: var(--interactive-accent);\n    content: "";\n    flex: 0 0 auto;\n  }\n\n  .pro-plugins-list-item[data-row-control-state="deferred"]\n    .core-installed-text,\n  .pro-plugins-list-item[data-row-control-state="outdated_env"]\n    .core-installed-text {\n    border-color: var(--interactive-accent);\n    background: var(--background-modifier-hover);\n    color: var(--text-accent);\n  }\n\n  .pro-plugins-list-item[data-row-control-state="included_in_pro"]\n    .core-installed-text {\n    min-height: auto;\n    padding: 0;\n    border-color: transparent;\n    background: transparent;\n  }\n\n  .smart-plugins-list-item-controls > .smart-plugins-menu-button {\n    display: inline-flex;\n    align-items: center;\n    justify-content: center;\n    width: var(--input-height);\n    min-width: var(--input-height);\n    height: var(--input-height);\n    padding: 0;\n    border: 0;\n    border-radius: var(--radius-s);\n    background: transparent;\n    box-shadow: none;\n    color: var(--text-muted);\n    opacity: 0.78;\n\n    &:hover {\n      background: var(--background-modifier-hover);\n      color: var(--text-normal);\n      opacity: 1;\n    }\n\n    &:focus-visible {\n      outline: 2px solid var(--interactive-accent);\n      outline-offset: 2px;\n    }\n\n    svg {\n      width: 16px;\n      height: 16px;\n    }\n  }\n\n  .smart-plugin-track-badge,\n  .smart-badge.core-badge::after {\n    display: inline-flex;\n    align-items: center;\n    justify-content: center;\n    padding: 0.12em 0.55em;\n    border: 1px solid var(--background-modifier-border);\n    border-radius: 999px;\n    box-shadow: none;\n    font-family: inherit;\n    font-size: 0.64em;\n    font-weight: var(--font-semibold);\n    letter-spacing: 0.08em;\n    line-height: 1.15;\n    text-transform: uppercase;\n    transform: none;\n    vertical-align: middle;\n    white-space: nowrap;\n  }\n\n  .setting-item-name > .smart-plugin-track-badge,\n  .smart-badge.core-badge::after {\n    margin-left: var(--size-2-2);\n  }\n\n  .smart-plugin-track-badge {\n    appearance: none;\n    min-width: 0;\n    min-height: 0;\n    height: auto;\n    cursor: pointer;\n    text-decoration: none;\n  }\n\n  .smart-plugin-pro-badge {\n    background: var(--interactive-accent);\n    color: var(--text-on-accent);\n  }\n\n  .smart-plugin-pro-badge:hover {\n    background: var(--interactive-accent-hover);\n    color: var(--text-on-accent);\n  }\n\n  .smart-plugin-pro-badge:focus-visible,\n  .smart-plugin-core-track-badge:focus-visible {\n    outline: 2px solid var(--interactive-accent);\n    outline-offset: 2px;\n  }\n\n  .smart-plugin-core-track-badge,\n  .smart-badge.core-badge::after {\n    background: var(--background-primary-alt);\n    color: var(--text-muted);\n  }\n\n  .smart-plugin-core-track-badge:hover,\n  .smart-badge.core-badge:hover::after {\n    background: var(--background-modifier-hover);\n    color: var(--text-normal);\n  }\n\n  .smart-badge.core-badge::after {\n    content: "CORE";\n  }\n\n  .smart-plugins-track-guide-item > .smart-plugin-track-badge {\n    margin-top: 0.1em;\n    font-size: var(--font-ui-smaller);\n  }\n}\n\n@media (max-width: 960px) {\n  .smart-env-pro-plugins-modal .pro-plugins-container > .smart-plugins-store {\n    .pro-plugins-list-item:not([data-row-control-state="included_in_pro"]) {\n      align-items: flex-start;\n    }\n\n    .pro-plugins-list-item:not([data-row-control-state="included_in_pro"])\n      > .setting-item-info,\n    .pro-plugins-list-item:not([data-row-control-state="included_in_pro"])\n      > .setting-item-control {\n      flex-basis: 100%;\n    }\n\n    .pro-plugins-list-item:not([data-row-control-state="included_in_pro"])\n      > .setting-item-control {\n      width: 100%;\n      margin-left: 0;\n    }\n\n    .pro-plugins-list-item:not([data-row-control-state="included_in_pro"])\n      .smart-plugins-list-item-controls {\n      justify-content: flex-end;\n    }\n  }\n}\n\n@media (max-width: 720px) {\n  .smart-env-pro-plugins-modal .pro-plugins-container > .smart-plugins-store {\n    gap: var(--size-4-3);\n\n    .smart-plugins-intro {\n      grid-template-columns: 1fr;\n      gap: var(--size-4-2);\n    }\n\n    .smart-plugins-track-guide-item + .smart-plugins-track-guide-item {\n      padding-top: var(--size-4-2);\n      padding-left: 0;\n      border-top: 1px solid var(--background-modifier-border);\n      border-left: 0;\n    }\n\n    .smart-plugins-login .setting-item,\n    .smart-plugins-item-group > .setting-items > .pro-plugins-list-item {\n      align-items: flex-start;\n      padding: var(--size-4-3);\n    }\n\n    .smart-plugins-login .setting-item-info,\n    .smart-plugins-login .setting-item-control,\n    .pro-plugins-list-item > .setting-item-info,\n    .pro-plugins-list-item > .setting-item-control {\n      flex-basis: 100%;\n    }\n\n    .smart-plugins-login .setting-item-control,\n    .pro-plugins-list-item > .setting-item-control {\n      justify-content: flex-start;\n      margin-left: 0;\n    }\n\n    .smart-plugins-login-actions {\n      width: 100%;\n      align-items: flex-start;\n    }\n\n    .smart-plugins-login-manual {\n      width: 100%;\n    }\n\n    .smart-plugins-list-item-controls {\n      justify-content: flex-start;\n    }\n\n    .smart-plugins-toggle-control {\n      padding-left: 0;\n      border-left: 0;\n    }\n\n    .smart-plugins-item-group-combined\n      .pro-plugins-list-item[data-row-control-state="included_in_pro"]\n      > .setting-item-info {\n      grid-template-columns: minmax(0, 1fr);\n    }\n\n    .smart-plugins-item-group-combined\n      .pro-plugins-list-item[data-row-control-state="included_in_pro"]\n      .setting-item-name,\n    .smart-plugins-item-group-combined\n      .pro-plugins-list-item[data-row-control-state="included_in_pro"]\n      .smart-plugins-item-meta,\n    .smart-plugins-item-group-combined\n      .pro-plugins-list-item[data-row-control-state="included_in_pro"]\n      .smart-plugins-item-description {\n      grid-column: 1;\n    }\n\n    .smart-plugins-item-group-combined\n      .pro-plugins-list-item[data-row-control-state="included_in_pro"]\n      .smart-plugins-item-description {\n      overflow: visible;\n      text-overflow: clip;\n      white-space: normal;\n    }\n\n    .smart-plugins-referral .setting-item {\n      align-items: flex-start;\n      gap: var(--size-4-2);\n    }\n\n    .smart-plugins-referral .setting-item-info,\n    .smart-plugins-referral .setting-item-control {\n      flex-basis: 100%;\n    }\n\n    .smart-plugins-referral .setting-item-control {\n      margin-left: 0;\n    }\n\n    .core-installed-text {\n      white-space: normal;\n    }\n  }\n}\n';
-
-// node_modules/obsidian-smart-env/node_modules/smart-utils/convert_to_time_until.js
-function convert_to_time_until(timestamp) {
-  const now = Date.now();
-  const ms = timestamp < 1e12 ? timestamp * 1e3 : timestamp;
-  const diff_ms = ms - now;
-  if (diff_ms < 0) return "expired";
-  const seconds = Math.floor(diff_ms / 1e3);
-  const intervals = [
-    { label: "decade", seconds: 31536e4 },
-    { label: "year", seconds: 31536e3 },
-    { label: "month", seconds: 2592e3 },
-    { label: "day", seconds: 86400 },
-    { label: "hour", seconds: 3600 },
-    { label: "minute", seconds: 60 },
-    { label: "second", seconds: 1 }
-  ];
-  for (const interval of intervals) {
-    const count = Math.floor(seconds / interval.seconds);
-    if (count >= 1) {
-      if (interval.label === "decade") {
-        return "never (lifetime access)";
-      }
-      return `in ${count} ${interval.label}${count > 1 ? "s" : ""}`;
+// node_modules/obsidian-smart-env/src/utils/smart_plugins.js
+function get_smart_server_url() {
+  if (typeof window !== "undefined" && window.SMART_SERVER_URL_OVERRIDE) {
+    return window.SMART_SERVER_URL_OVERRIDE;
+  }
+  return "https://connect.smartconnections.app";
+}
+var install_file_names = ["manifest.json", "main.js", "styles.css"];
+async function authenticated_smart_plugins_request(params = {}) {
+  const request_path = String(params.path || "").trim();
+  if (!request_path) {
+    throw new Error("path required");
+  }
+  const token = String(params.token || "").trim();
+  const headers = {
+    ...params.headers || {}
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const url = request_path.startsWith("http") ? request_path : `${get_smart_server_url()}${request_path}`;
+  return await (0, import_obsidian26.requestUrl)({
+    url,
+    method: params.method || "POST",
+    headers,
+    body: params.body,
+    contentType: params.contentType,
+    throw: false
+  });
+}
+async function fetch_plugin_file(repo_name, token, params = {}) {
+  const file = String(params.file || "").trim();
+  if (!file) {
+    throw new Error("file required");
+  }
+  const body = {
+    repo: repo_name,
+    file
+  };
+  const version9 = String(params.version || "").trim();
+  if (version9) {
+    body.version = version9;
+  }
+  const resp = await authenticated_smart_plugins_request({
+    token,
+    path: "/plugin_download",
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(body)
+  });
+  if (resp.status !== 200) {
+    throw new Error(
+      get_response_message(resp) || `plugin_download error ${resp.status}`
+    );
+  }
+  return resp;
+}
+function get_response_header_value(response, header_name) {
+  const normalized_header_name = String(header_name || "").trim().toLowerCase();
+  if (!normalized_header_name) return "";
+  const headers = response?.headers;
+  if (!headers) return "";
+  if (typeof headers.get === "function") {
+    return String(
+      headers.get(header_name) || headers.get(normalized_header_name) || ""
+    ).trim();
+  }
+  if (Array.isArray(headers)) {
+    const match = headers.find(([key]) => {
+      return String(key || "").trim().toLowerCase() === normalized_header_name;
+    });
+    return String(match?.[1] || "").trim();
+  }
+  if (typeof headers === "object") {
+    const key = Object.keys(headers).find((candidate_key) => {
+      return String(candidate_key || "").trim().toLowerCase() === normalized_header_name;
+    });
+    return String(key && headers[key] || "").trim();
+  }
+  return "";
+}
+function get_plugin_file_text(response, file_name) {
+  if (typeof response?.text === "string" && response.text.length) {
+    return response.text;
+  }
+  if (response?.arrayBuffer instanceof ArrayBuffer) {
+    return new TextDecoder("utf-8").decode(response.arrayBuffer);
+  }
+  if (file_name === "manifest.json" && response?.json) {
+    return JSON.stringify(response.json, null, 2);
+  }
+  return "";
+}
+function build_plugin_file_record(file_name, response, version9) {
+  if (version9) {
+    const actual_file = get_response_header_value(response, "x-plugin-file");
+    const actual_version = get_response_header_value(response, "x-plugin-version");
+    if (actual_file && actual_file !== file_name || actual_version && actual_version !== version9) {
+      throw new Error("The downloaded release changed. Refresh Smart Plugins and try again.");
+    }
+    if (typeof response.text !== "string" && !(response.arrayBuffer instanceof ArrayBuffer)) {
+      throw new Error(`Missing downloaded data for ${file_name}.`);
     }
   }
-  return "in a few seconds";
+  return {
+    fileName: file_name,
+    data: new TextEncoder().encode(get_plugin_file_text(response, file_name)),
+    accessed_at: normalize_positive_epoch_ms(
+      get_response_header_value(response, "accessed_at")
+    ) || Date.now()
+  };
+}
+async function with_smart_plugin_change(env, change) {
+  const app2 = env.obsidian_app;
+  if (!app2?.plugins || !is_current_plugin_env(env, app2)) {
+    throw new Error("Reopen Smart Plugins in the current vault.");
+  }
+  const plugins = app2.plugins;
+  if (plugin_recovery_required(env)) {
+    throw new Error("Reload Obsidian to verify installed plugins before making more changes.");
+  }
+  if (plugins._smart_plugin_change) throw new Error("Another plugin change is in progress.");
+  const known = Object.keys(plugins.manifests);
+  let finish;
+  plugins._smart_plugin_change = new Promise((resolve) => {
+    finish = resolve;
+  });
+  try {
+    return await change(app2, known);
+  } catch (error) {
+    if (error.rollback_succeeded === false) {
+      env.smart_plugins_recovery_required = true;
+      error.message = `Recovery incomplete. Restore the files for ${error.plugin_id} before reloading Obsidian. ${error.message}`;
+    }
+    throw error;
+  } finally {
+    if (!env.smart_plugins_recovery_required && known.some((id) => !plugins.manifests?.[id])) {
+      try {
+        await refresh_plugin_manifests(env, null, known, app2);
+      } catch {
+      }
+    }
+    delete plugins._smart_plugin_change;
+    finish();
+  }
+}
+async function read_plugin_manifest(adapter, dir) {
+  const path = dir + "/manifest.json";
+  return await adapter.exists(path) ? JSON.parse(await adapter.read(path)) : null;
+}
+async function reconcile_pending_installs(env, groups) {
+  const { plugins, vault } = env.obsidian_app;
+  let changed = false;
+  for (const [plugin_id, pending] of Object.entries(env.pending_plugin_installs)) {
+    const dir = vault.configDir + "/plugins/" + plugin_id;
+    try {
+      const disk = await read_plugin_manifest(vault.adapter, dir);
+      if (plugins._smart_plugin_change || env.pending_plugin_installs[plugin_id] !== pending) return;
+      const indexed = plugins.manifests?.[plugin_id];
+      const has_core_track = groups.get(plugin_id)?.has_core_track;
+      const removed = !disk && !indexed;
+      const replaced = disk?.id === plugin_id && indexed?.id === plugin_id && disk.name === indexed.name && disk.version === indexed.version && (!indexed.dir || indexed.dir === dir) && !matches_plugin_release(disk, { plugin_id, ...pending, has_core_track });
+      if (removed || replaced) {
+        delete env.pending_plugin_installs[plugin_id];
+        changed = true;
+      }
+    } catch {
+    }
+  }
+  return changed;
+}
+async function verify_plugin_files(app2, release, require_script = true) {
+  const { adapter, configDir } = app2.vault;
+  const root = configDir + "/plugins/";
+  const dir = release.dir || root + release.plugin_id;
+  const folder = dir.slice(root.length);
+  if (!dir.startsWith(root) || !folder || folder === "." || folder === ".." || /[\\/]/.test(folder)) {
+    throw new Error("Check the installed plugin folder before continuing.");
+  }
+  const manifest = await read_plugin_manifest(adapter, dir);
+  const script = dir + "/main.js";
+  const matches = matches_plugin_release(manifest, release);
+  if (matches && !require_script) return;
+  if (matches && await adapter.exists(script)) {
+    const stat = await adapter.stat?.(script);
+    if (stat?.type !== "folder" && (stat?.size != null ? stat.size > 0 : (await adapter.read(script))?.trim())) return;
+  }
+  throw new Error("Plugin files for " + release.plugin_id + " changed. Reload Obsidian to verify the installation.");
+}
+async function refresh_plugin_manifests(env, release, known, app2 = env.obsidian_app) {
+  if (!is_current_plugin_env(env, app2)) throw new Error("Reopen Smart Plugins in the current vault.");
+  const plugins = app2.plugins;
+  known ??= Object.keys(plugins.manifests || {});
+  let scanned = false;
+  try {
+    scanned = await plugins.loadManifests() !== false;
+  } catch (error) {
+    console.warn("[smart-plugins] Manifest refresh failed", error);
+  }
+  const complete = plugins.manifests && known.every((id) => plugins.manifests[id]);
+  if (!release) {
+    if (scanned && complete) return null;
+    env.smart_plugins_recovery_required = "discovery";
+    throw new Error("Could not verify installed plugins. Reload Obsidian before reinstalling.");
+  }
+  if (!complete || !matches_plugin_release(plugins.manifests[release.plugin_id], release)) {
+    env.smart_plugins_recovery_required = "discovery";
+  } else if (scanned) return null;
+  return "Changes saved. Reload Obsidian to verify installed plugins.";
+}
+async function save_plugin_enabled(app2, plugin_id, enabled, previous = app2.plugins.enabledPlugins.has(plugin_id)) {
+  const plugins = app2.plugins;
+  if (previous === enabled && plugins.enabledPlugins.has(plugin_id) === enabled) return;
+  const set_enabled = (value) => value ? plugins.enabledPlugins.add(plugin_id) : plugins.enabledPlugins.delete(plugin_id);
+  set_enabled(enabled);
+  try {
+    if (await plugins.requestSaveConfig() === false || plugins.enabledPlugins.has(plugin_id) !== enabled) {
+      throw new Error("Could not save the plugin preference.");
+    }
+  } catch (error) {
+    set_enabled(previous);
+    throw error;
+  }
+}
+async function enable_plugin(app2, plugin_id, env, release, previous = app2.plugins.enabledPlugins.has(plugin_id), known) {
+  const plugins = app2.plugins;
+  if (env && !is_current_plugin_env(env, app2)) throw new Error("Reopen Smart Plugins in the current vault.");
+  const running = plugin_is_running(app2, plugin_id);
+  if (!running) {
+    try {
+      if (await plugins.enablePlugin(plugin_id) === false || env && !is_current_plugin_env(env, app2)) {
+        throw new Error(`Obsidian could not enable ${plugin_id}.`);
+      }
+    } catch (error) {
+      if (previous) {
+        plugins.enabledPlugins.add(plugin_id);
+        if (env && !plugin_is_running(app2, plugin_id)) env.plugin_states[plugin_id] = "deferred";
+      } else plugins.enabledPlugins.delete(plugin_id);
+      throw error;
+    }
+  }
+  await save_plugin_enabled(app2, plugin_id, true, previous);
+  if (running) return;
+  if (!env) return await plugins.loadManifests();
+  const warning = await refresh_plugin_manifests(env, release, known, app2);
+  if (!plugin_is_running(app2, plugin_id) && env.plugin_states?.[plugin_id] !== "deferred") {
+    env.plugin_states[plugin_id] = "deferred";
+    return warning || "Reload Obsidian to activate " + plugin_id + ".";
+  }
+  return warning;
+}
+function get_response_json(response) {
+  return response?.json && typeof response.json === "object" ? response.json : {};
+}
+function get_response_message(response) {
+  return String(
+    get_response_json(response)?.message || get_response_json(response)?.error || response?.text || ""
+  ).trim();
+}
+async function fetch_server_plugin_list(token) {
+  const resp = await authenticated_smart_plugins_request({
+    token,
+    path: "/plugin_list",
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({})
+  });
+  if (resp.status !== 200) {
+    return {
+      list: [],
+      sub_exp: null,
+      status: resp.status,
+      message: get_response_message(resp)
+    };
+  }
+  const response_json = get_response_json(resp);
+  return {
+    ...response_json,
+    status: resp.status,
+    message: String(response_json?.message || "").trim()
+  };
 }
 
-// node_modules/obsidian-smart-env/src/components/smart-plugins/list.js
-var SMART_PLUGINS_DESC = `
-  <div class="smart-plugins-track-guide-item">
-    <a class="smart-plugin-track-badge smart-plugin-core-track-badge" href="https://smartconnections.app/core-plugins/?utm_source=plugin-store-track-guide" target="_external">Core</a>
-    <span class="smart-plugins-track-guide-copy">Essential functionality and a &quot;just works&quot; experience.</span>
-  </div>
-  <div class="smart-plugins-track-guide-item">
-    <button type="button" class="smart-plugin-track-badge smart-plugin-pro-badge" data-smart-plugins-pro-badge data-source="plugin-store-track-guide" aria-label="Learn about Pro plugins" title="Learn about Pro plugins">Pro</button>
-    <span class="smart-plugins-track-guide-copy">Advanced configuration and features for Obsidian AI experts. <a href="https://smartconnections.app/smart-plugins/?utm_source=plugin-store-track-guide" target="_external">Compare Smart Plugins</a>.</span>
-  </div>
-`;
-var PRO_PLUGINS_URL = "https://smartconnections.app/pro-plugins/";
-var PRO_PLUGINS_FOOTER = `All Pro plugins include advanced configurations and additional model providers. Pro users get priority support via email. <a href="${PRO_PLUGINS_URL}?utm_source=plugin-store" target="_external">Learn more</a> about Pro Plugins.`;
+// node_modules/obsidian-smart-env/src/utils/smart_plugins_catalog.js
 function default_smart_plugins_list() {
   return [
     {
@@ -25574,13 +26327,456 @@ function default_smart_plugins_list() {
     }
   ];
 }
-var SMART_PLUGINS_LIST = default_smart_plugins_list();
+function get_plugin_item_type(plugin = {}) {
+  return String(plugin?.item_type || "").trim();
+}
+function get_plugin_repo(plugin = {}) {
+  return String(plugin?.item_repo || plugin?.repo || "").trim();
+}
+function get_plugin_requested_version(plugin) {
+  if (get_plugin_item_type(plugin) === "core") {
+    return String(plugin.requested_version ?? plugin.version ?? "").trim();
+  }
+  const version9 = String(plugin.version || "").trim();
+  return version9 === "unknown" ? "" : version9;
+}
+function find_matching_plugin_offer(catalog, selected, requested_version = get_plugin_requested_version(selected)) {
+  const plugin_id = String(selected.plugin_id || "").trim();
+  const offer = catalog?.find((item) => item.plugin_id === plugin_id && item.item_type === selected.item_type);
+  if (!offer || get_plugin_repo(offer) !== get_plugin_repo(selected) || offer.install_method !== selected.install_method || get_plugin_requested_version(offer) !== requested_version) return null;
+  if (!requested_version && normalize_release_version(offer.version) !== normalize_release_version(selected.version)) return null;
+  return offer;
+}
+function build_plugin_groups(catalog = [], installed_manifests = {}, pending_installs = {}) {
+  const plugin_groups = /* @__PURE__ */ new Map();
+  catalog.forEach((plugin) => {
+    const plugin_id = String(plugin?.plugin_id || "").trim();
+    const item_type = get_plugin_item_type(plugin);
+    if (!plugin_id || !["core", "pro"].includes(item_type)) return;
+    if (!plugin_groups.has(plugin_id)) {
+      plugin_groups.set(plugin_id, {
+        core: null,
+        pro: null,
+        has_core_track: false
+      });
+    }
+    const plugin_group = plugin_groups.get(plugin_id);
+    plugin_group[item_type] = plugin;
+    if (item_type === "core" || String(plugin?.core_repo || "").trim()) {
+      plugin_group.has_core_track = true;
+    }
+  });
+  for (const [plugin_id, group] of plugin_groups) {
+    if (!group.core || group.pro) continue;
+    const manifest = installed_manifests?.[plugin_id];
+    const pending = pending_installs?.[plugin_id];
+    const installed_type = pending?.item_type || manifest && infer_installed_plugin_type({
+      plugin_id,
+      manifest_name: manifest.name
+    });
+    if (installed_type === "pro") {
+      group.pro = {
+        plugin_id,
+        item_type: "pro",
+        item_name: group.core.item_name + " Pro",
+        version: pending?.version || manifest?.version,
+        entitled: false
+      };
+    }
+  }
+  return plugin_groups;
+}
+function merge_smart_plugins_catalog(server_resp) {
+  const smart_plugins_list = default_smart_plugins_list();
+  const { list = [] } = server_resp || {};
+  for (const server_item of list) {
+    if (!server_item?.plugin_id) continue;
+    const server_item_type = get_plugin_item_type(server_item) || "pro";
+    const local_item = smart_plugins_list.find((item) => {
+      return item.plugin_id === server_item.plugin_id && get_plugin_item_type(item) === server_item_type;
+    });
+    if (!local_item) {
+      smart_plugins_list.push({
+        ...server_item,
+        item_type: server_item_type
+      });
+      continue;
+    }
+    Object.assign(local_item, server_item, {
+      item_type: server_item_type
+    });
+  }
+  return smart_plugins_list;
+}
+async function get_core_release(plugin, request_url) {
+  const repo = get_plugin_repo(plugin);
+  const { json } = await request_url({
+    url: `https://api.github.com/repos/${repo}/releases/latest`,
+    method: "GET",
+    headers: { "Content-Type": "application/json" },
+    contentType: "application/json"
+  });
+  return json;
+}
+function set_core_release_metadata(item, release) {
+  item.requested_version = typeof release?.tag_name === "string" ? release.tag_name.trim() : "";
+  const version9 = normalize_release_version(item.requested_version || release?.name || item.version);
+  if (version9) item.version = version9;
+  const last_updated = Date.parse(release?.published_at || release?.created_at || release?.updated_at || "");
+  if (Number.isFinite(last_updated) && last_updated > 0) item.last_updated = last_updated;
+}
+async function hydrate_core_plugin_versions(smart_plugins_list = [], params = {}) {
+  const { plugin_ids, request_url } = params;
+  const ids = plugin_ids ? new Set(plugin_ids) : null;
+  for (const item of smart_plugins_list) {
+    if (params.current && !params.current()) break;
+    if (get_plugin_item_type(item) !== "core") continue;
+    if (ids && !ids.has(item.plugin_id)) continue;
+    const repo = get_plugin_repo(item);
+    if (!repo) continue;
+    try {
+      const release = await get_core_release(item, request_url);
+      set_core_release_metadata(item, release);
+    } catch (error) {
+      console.warn(`[smart-plugins:list] Failed to hydrate latest core release for ${repo}`, error);
+    }
+  }
+  return smart_plugins_list;
+}
+function read_smart_plugins_catalog(env, params) {
+  const { get_session, plugin_ids } = params;
+  const session = get_session(env);
+  const app2 = env.obsidian_app;
+  const token = params.get_token?.(env);
+  const current = () => get_session(env) === session && params.get_token?.(env) === token && is_current_plugin_env(env, app2);
+  if (params.require_authenticated || params.require_server_catalog || params.explicit_token) {
+    return load_catalog(env, params, current);
+  }
+  const reads = plugin_ids ? env._smart_plugin_checks ??= {} : env;
+  const key = plugin_ids ? JSON.stringify([params.include_core !== false, plugin_ids]) : "_smart_plugins_catalog";
+  const previous = reads[key];
+  if (previous?.pending && previous.session === session) return previous.pending;
+  const full = env._smart_plugins_catalog;
+  const pending = full?.session === session && full?.pending;
+  const read = { session };
+  if (!plugin_ids && previous?.session === session) read.result = previous.result;
+  reads[key] = read;
+  const active = () => reads[key] === read && current();
+  const request = pending ? pending.catch(() => load_catalog(env, { ...params, fetch_list: () => null }, active)) : load_catalog(env, params, active);
+  read.pending = request.then((result) => {
+    if (!active()) return null;
+    if (!plugin_ids) {
+      if (read.restrict_offer) result.catalog = result.catalog.map(read.restrict_offer);
+      read.result = result;
+    }
+    return result;
+  }).catch((error) => {
+    delete read.result;
+    throw error;
+  }).finally(() => {
+    delete read.restrict_offer;
+    delete read.pending;
+    if (!read.result && reads[key] === read) delete reads[key];
+  });
+  return read.pending;
+}
+async function load_catalog(env, params, current) {
+  const { fetch_list, request_url, plugin_ids, hydrate = hydrate_core_plugin_versions } = params;
+  const shared = env._smart_plugins_catalog;
+  const prior_rejection = env._smart_plugins_invalid_session;
+  let response;
+  try {
+    response = await fetch_list();
+  } catch (error) {
+    if (!current()) return null;
+    if (!plugin_ids) throw error;
+    response = { status: 0, message: error.message };
+  }
+  if (!current()) return null;
+  const rejected = response?.status === 401 && params.authenticated;
+  const message = String(response?.message || "").trim();
+  if (rejected) {
+    const session = params.foreign_token ? null : params.get_session(env);
+    const warn = !session || env._smart_plugins_invalid_session?.session !== session;
+    if (session) {
+      env._smart_plugins_invalid_session = { session };
+      const active = env._smart_plugins_catalog;
+      if (active?.session === session && !active.result?.rejected) delete active.result;
+    }
+    if (warn) {
+      env.events?.emit?.("pro_plugins:oauth_token_rejected", {
+        level: "warning",
+        message: plugin_ids && message ? "Session expired. " + message : "Session expired. Please log in again.",
+        ...params.auth_event
+      });
+    }
+    if (params.require_authenticated) {
+      const error = new Error("Smart Plugins session expired. Log in again before updating Pro plugins.");
+      error.code = "smart_plugins_unauthorized";
+      error.server_message = message;
+      throw error;
+    }
+    try {
+      response = await fetch_list("");
+    } catch {
+      response = null;
+    }
+    if (!current()) return null;
+  }
+  if (response?.status !== 200) {
+    if (params.require_server_catalog) {
+      const error = new Error(message || "Unable to verify Smart Plugin updates with the server.");
+      error.code = "smart_plugins_catalog_unavailable";
+      throw error;
+    }
+    if (!plugin_ids && !rejected) throw new Error(`plugin_list error ${response?.status}: ${message}`);
+    response = null;
+  }
+  const catalog = merge_smart_plugins_catalog(response);
+  const authenticated = response && params.authenticated && !params.foreign_token && !rejected;
+  if (authenticated && Array.isArray(response.list) && shared && shared === env._smart_plugins_catalog && shared.session === params.get_session(env)) {
+    const restrict_offer = (offer) => {
+      if (offer.item_type !== "pro" || !offer.entitled) return offer;
+      if (find_matching_plugin_offer(catalog, offer)?.entitled === true) return offer;
+      const next = catalog.find((item) => item.item_type === "pro" && item.plugin_id === offer.plugin_id);
+      return next?.entitled === true ? { ...offer, version: "" } : { ...offer, entitled: false };
+    };
+    if (shared.result) shared.result.catalog = shared.result.catalog.map(restrict_offer);
+    if (plugin_ids && shared.pending) shared.restrict_offer = restrict_offer;
+  }
+  if (params.include_core !== false) await hydrate(catalog, { request_url, plugin_ids, current });
+  if (!current()) return null;
+  if (authenticated) {
+    if (env._smart_plugins_invalid_session && env._smart_plugins_invalid_session !== prior_rejection) {
+      if (params.require_authenticated) throw new Error("Smart Plugins session expired. Log in again.");
+      return { catalog: catalog.filter((item) => item.item_type === "core"), rejected: true, message: "", sub_exp: null };
+    }
+    delete env._smart_plugins_invalid_session;
+  }
+  return { catalog, rejected, message, sub_exp: response?.sub_exp ?? null };
+}
+
+// node_modules/obsidian-smart-env/src/components/smart-plugins/style.css
+var style_default2 = '.smart-env-pro-plugins-modal {\n  .modal-title, .smart-plugins-tools {\n    display: flex;\n    align-items: center;\n    gap: var(--size-4-1);\n  }\n\n  .smart-plugins-title-icon {\n    flex: none;\n    width: 1em;\n    height: 1em;\n    margin-inline-end: var(--size-2-2);\n    color: inherit;\n  }\n\n  .smart-plugins-tools {\n    margin-inline-start: auto;\n    padding-inline-end: var(--size-4-6);\n  }\n\n  .smart-plugins-tools .is-active {\n    color: var(--text-accent);\n    background: var(--background-modifier-hover);\n  }\n\n  .pro-plugins-container [hidden],\n  .pro-plugins-container.is-managing .smart-plugins-benefit,\n  .pro-plugins-container.is-managing .smart-plugins-getting-started,\n  .pro-plugins-container.is-compact .pro-plugins-list-item:not(:has(.smart-plugins-item-title[aria-expanded="true"])) .smart-plugins-item-description {\n    /* The host and native setting groups provide explicit display rules. */\n    display: none !important;\n  }\n}\n\n.smart-env-pro-plugins-modal .pro-plugins-container {\n  container: smart-plugins / inline-size;\n  width: 100%;\n  min-width: 0;\n  padding-bottom: var(--size-4-4);\n  color: var(--text-normal);\n  font-weight: var(--font-normal);\n}\n\n.smart-env-pro-plugins-modal .pro-plugins-container > .smart-plugins-store {\n  display: flex;\n  flex-direction: column;\n  gap: var(--size-4-3);\n  margin: 0;\n\n  .smart-plugins-toolbar {\n    display: flex;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: var(--size-4-2);\n    position: sticky;\n    inset-block-start: 0;\n    padding-block: var(--size-4-2);\n    z-index: 1;\n    background: var(--modal-background, var(--background-primary));\n  }\n\n  .smart-plugins-search {\n    flex: 1 1 12em;\n    min-width: 0;\n\n    .search-input-container, input {\n      width: 100%;\n      margin: 0;\n    }\n  }\n\n  .smart-plugins-count, .smart-plugins-getting-started summary {\n    color: var(--text-muted);\n    font-size: var(--font-ui-small);\n  }\n\n  .smart-plugins-getting-started summary {\n    cursor: var(--cursor);\n    padding-block: var(--size-4-2);\n  }\n\n  .smart-plugins-onboarding {\n    overflow: hidden;\n    border: var(--border-width) solid var(--background-modifier-border);\n    border-radius: var(--radius-l);\n    background: var(--background-primary-alt);\n  }\n\n  .smart-plugins-onboarding:empty {\n    display: none;\n  }\n\n  .smart-plugins-onboarding .setting-item {\n    margin: 0;\n    padding: var(--size-4-3) var(--size-4-4);\n    border: 0;\n    background: transparent;\n  }\n\n  .smart-plugins-onboarding .setting-item-info {\n    min-width: 0;\n  }\n\n  .smart-plugins-login {\n    min-width: 0;\n\n    .setting-item {\n      display: flex;\n      flex-wrap: wrap;\n      align-items: center;\n      gap: var(--size-4-3) var(--size-4-4);\n      margin: 0;\n      padding: var(--size-4-3) var(--size-4-4);\n      border: var(--border-width) solid var(--background-modifier-border);\n      border-radius: var(--radius-l);\n      background: var(--background-secondary);\n    }\n\n    .setting-item-info {\n      flex: 1 1 16em;\n      min-width: 0;\n    }\n\n    .setting-item-name {\n      font-size: var(--font-ui-medium);\n      font-weight: var(--font-medium);\n    }\n\n    .setting-item-description {\n      margin: 0;\n      color: var(--text-muted);\n      line-height: var(--line-height-normal);\n    }\n\n    .setting-item-control {\n      flex: 0 1 auto;\n      margin-left: auto;\n    }\n  }\n\n  .smart-plugins-login-actions {\n    display: flex;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: var(--size-4-3);\n  }\n\n  .smart-plugins-login-alternative,\n  .smart-plugins-login-linux-note,\n  .smart-plugins-login-manual {\n    color: var(--text-muted);\n    font-size: var(--font-ui-small);\n    line-height: var(--line-height-normal);\n  }\n\n  .smart-plugins-login-alternative {\n    margin: 0;\n  }\n\n  .smart-plugins-login-linux-note {\n    margin-top: var(--size-2-2);\n  }\n\n  .smart-plugins-login-alternative a,\n  .smart-plugins-login-linux-note a {\n    color: var(--text-accent);\n  }\n\n  .smart-plugins-login-manual {\n    flex-basis: 100%;\n    width: min(32rem, 100%);\n    margin: 0;\n    padding: var(--size-4-3);\n    border: var(--border-width) solid var(--background-modifier-border);\n    border-radius: var(--radius-m);\n    background: var(--background-primary-alt);\n  }\n\n  .smart-plugins-login-manual-instructions {\n    margin-bottom: var(--size-2-2);\n    color: var(--text-muted);\n    font-size: var(--font-ui-small);\n  }\n\n  .smart-plugins-login-manual-controls {\n    display: flex;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: var(--size-2-2);\n  }\n\n  .smart-plugins-login-manual-input {\n    flex: 1 1 240px;\n    min-width: 0;\n    font-size: var(--font-ui-small);\n  }\n\n  .smart-plugins-server-message {\n    margin: 0;\n    border-radius: var(--radius-l);\n\n    .callout-content,\n    .callout-content > :first-child {\n      margin-block-start: 0;\n    }\n\n    .callout-content > :last-child {\n      margin-block-end: 0;\n    }\n\n    .callout-icon svg {\n      width: var(--icon-s);\n      height: var(--icon-s);\n    }\n  }\n\n  .smart-plugins-section {\n    min-width: 0;\n  }\n\n  .smart-plugins-section + .smart-plugins-section {\n    margin-top: var(--size-4-2);\n  }\n\n  .smart-plugins-official-list,\n  .smart-plugins-experimental-list {\n    display: flex;\n    flex-direction: column;\n    gap: var(--size-4-2);\n    min-width: 0;\n  }\n\n  .smart-plugins-official-list > .smart-plugins-item-group,\n  .smart-plugins-experimental-list > .smart-plugins-item-group {\n    margin-block: 0;\n  }\n\n  .smart-plugins-experimental-section {\n    padding-top: var(--size-4-5);\n    border-top: var(--border-width) solid var(--background-modifier-border);\n  }\n\n  .smart-plugins-section-title {\n    color: var(--text-normal);\n    font-size: var(--font-ui-medium);\n    font-weight: var(--font-semibold);\n  }\n\n  .smart-plugins-section-description {\n    margin-top: var(--size-2-2);\n    color: var(--text-muted);\n    font-size: var(--font-ui-small);\n    line-height: var(--line-height-normal);\n  }\n\n  .smart-plugins-experimental-list {\n    margin-top: var(--size-4-3);\n  }\n\n  .smart-plugins-item-group {\n    min-width: 0;\n    margin: 0;\n\n    > .setting-items {\n      padding: 0;\n      overflow: hidden;\n      border: var(--border-width) solid var(--background-modifier-border);\n      border-radius: var(--setting-items-radius, var(--radius-l));\n      background: var(--setting-items-background, var(--background-secondary));\n    }\n\n    &:hover > .setting-items {\n      border-color: var(--background-modifier-border-hover);\n    }\n  }\n\n  .pro-plugins-list-item {\n    display: grid;\n    grid-template-columns: minmax(0, 1fr) auto;\n    align-items: center;\n    gap: var(--size-4-1) var(--size-4-3);\n    width: 100%;\n    min-width: 0;\n    border: 0;\n    background: transparent;\n\n    &:hover {\n      background: var(--background-modifier-hover);\n    }\n\n    > .setting-item-info {\n      display: contents;\n    }\n\n    > .setting-item-control {\n      grid-column: 2;\n      justify-self: end;\n      min-width: 0;\n      max-width: 100%;\n      margin: 0;\n      padding: 0;\n    }\n\n    &:has(.smart-plugins-toggle-control):has(button[data-action="install"], [data-action="restart_obsidian"]) > .setting-item-control {\n      grid-column: 1 / -1;\n    }\n\n    .setting-item-name {\n      grid-column: 1 / -1;\n      display: flex;\n      flex-wrap: wrap;\n      align-items: center;\n      gap: var(--size-4-1) var(--size-4-3);\n      font-size: var(--font-ui-medium);\n      color: var(--text-normal);\n      font-weight: var(--font-semibold);\n      line-height: var(--line-height-tight);\n    }\n  }\n\n  .smart-plugins-item-group > .setting-items > .pro-plugins-list-item {\n    padding: var(--size-4-3) var(--size-4-4);\n  }\n\n  .smart-plugins-item-icon {\n    display: inline-flex;\n    flex: 0 0 auto;\n    align-items: center;\n    justify-content: center;\n    width: 1.1em;\n    height: 1.1em;\n    margin-right: var(--size-2-2);\n    color: var(--text-muted);\n\n    svg {\n      width: 100%;\n      height: 100%;\n    }\n  }\n\n  button:is(.smart-plugins-item-title, .smart-plugins-locked, .smart-plugins-benefit) {\n    display: inline-flex;\n    align-items: center;\n    justify-content: flex-start;\n    height: auto;\n    max-width: 100%;\n    padding: 0;\n    border: 0;\n    background: transparent;\n    box-shadow: none;\n    font: inherit;\n    color: inherit;\n    white-space: normal;\n    overflow-wrap: anywhere;\n    text-align: start;\n    cursor: var(--cursor);\n\n    &:hover, &[aria-expanded="true"] {\n      color: var(--text-accent-hover);\n    }\n  }\n\n  .smart-plugins-editions, .smart-plugins-edition,\n  .smart-plugins-installed, [data-icon-name] {\n    display: inline-flex;\n    align-items: center;\n    gap: var(--size-4-1);\n    max-width: 100%;\n  }\n\n  .smart-plugins-editions {\n    flex-wrap: wrap;\n    gap: var(--size-4-1) var(--size-4-4);\n    color: var(--text-muted);\n    font-size: var(--font-ui-smaller);\n    font-weight: var(--font-normal);\n    font-variant-numeric: tabular-nums;\n  }\n\n  .smart-plugins-edition {\n    flex-wrap: wrap;\n    min-height: var(--size-4-6);\n\n    &:has(.smart-plugins-installed) .smart-plugins-item-meta {\n      color: var(--text-normal);\n      font-weight: var(--font-medium);\n    }\n  }\n\n  .smart-plugins-editions svg, .smart-plugins-benefit svg {\n    width: var(--icon-xs);\n    height: var(--icon-xs);\n  }\n\n  .smart-plugins-installed svg {\n    color: var(--text-accent);\n  }\n\n  .smart-plugins-editions button.smart-plugins-locked {\n    min-height: var(--input-height);\n    cursor: var(--cursor-link);\n    padding-inline: var(--size-4-1);\n\n    &:hover {\n      background: var(--background-modifier-hover);\n    }\n  }\n\n  .smart-plugin-track-badge {\n    padding-inline: calc(var(--size-4-1) + var(--size-2-1));\n    border: var(--border-width) solid var(--background-modifier-border-hover);\n    border-radius: var(--radius-xl, var(--radius-l));\n    font-size: var(--font-ui-smallest, var(--font-ui-smaller));\n    font-weight: var(--font-semibold);\n    letter-spacing: .045em;\n    line-height: var(--line-height-normal);\n    text-transform: uppercase;\n    background: var(--background-primary);\n  }\n\n  .smart-plugin-pro-badge {\n    background: var(--interactive-accent);\n    border-color: var(--interactive-accent);\n    color: var(--text-on-accent);\n  }\n\n  .smart-plugins-locked .smart-plugin-pro-badge {\n    background: color-mix(in srgb, var(--interactive-accent) 12%, transparent);\n    border-color: color-mix(in srgb, var(--interactive-accent) 48%, transparent);\n    color: var(--text-accent);\n  }\n\n  .pro-plugins-list-item button.smart-plugins-benefit {\n    grid-column: 1;\n    gap: var(--size-4-1);\n    width: fit-content;\n    color: var(--text-accent);\n    cursor: var(--cursor-link);\n    font-size: var(--font-ui-smaller);\n\n    &:hover, &:focus-visible {\n      color: var(--text-accent-hover);\n      text-decoration: underline;\n      text-underline-offset: var(--size-2-1);\n    }\n  }\n\n  .smart-plugins-details {\n    grid-column: 1 / -1;\n    margin-top: var(--size-4-2);\n    border-top: var(--border-width) solid var(--background-modifier-border);\n    font-size: var(--font-ui-small);\n    color: var(--text-muted);\n    overflow-wrap: anywhere;\n\n    .smart-plugins-detail-meta {\n      margin-top: var(--size-4-2);\n      color: var(--text-normal);\n      font-size: var(--font-ui-smaller);\n    }\n\n    p {\n      margin-block: var(--size-4-1);\n    }\n  }\n\n  .smart-plugins-item-description {\n    grid-column: 1;\n    min-width: 0;\n    margin-top: var(--size-2-1);\n    color: var(--text-muted);\n    font-size: var(--font-ui-small);\n    line-height: var(--line-height-normal);\n    overflow-wrap: anywhere;\n\n    > :first-child {\n      margin-block-start: 0;\n    }\n\n    > :last-child {\n      margin-block-end: 0;\n    }\n\n    > p {\n      margin-block: 0;\n    }\n  }\n\n  .smart-plugins-item-subscription-state {\n    grid-column: 1;\n    margin-top: var(--size-2-2);\n    color: var(--text-muted);\n    font-size: var(--font-ui-small);\n  }\n\n  .smart-plugins-list-item-controls {\n    display: flex;\n    flex-wrap: wrap;\n    align-items: center;\n    justify-content: flex-end;\n    gap: var(--size-4-2);\n    max-width: 100%;\n\n    > button[data-action]:not(.smart-plugins-settings) {\n      height: auto;\n      min-height: var(--input-height);\n      max-width: 100%;\n      white-space: normal;\n      overflow-wrap: anywhere;\n    }\n  }\n\n  .smart-plugins-toggle-control,\n  .smart-plugins-toggle-host,\n  .core-installed-text {\n    display: inline-flex;\n    align-items: center;\n    gap: var(--size-4-1);\n    color: var(--text-muted);\n    font-size: var(--font-ui-small);\n  }\n\n  .smart-plugins-toggle-control:not([aria-busy="true"]) .smart-plugins-toggle-label {\n    display: none;\n  }\n\n  .pro-plugins-list-item[data-row-control-state="loaded"] .core-installed-text::before {\n    width: var(--size-4-2);\n    height: var(--size-4-2);\n    border-radius: 50%;\n    background: var(--interactive-accent);\n    content: "";\n  }\n\n  .smart-plugins-list-item-controls > :is(.smart-plugins-menu-button, .smart-plugins-settings) {\n    display: inline-flex;\n    align-items: center;\n    justify-content: center;\n    min-width: var(--input-height);\n    height: var(--input-height);\n    padding: 0;\n    border: 0;\n    border-radius: var(--clickable-icon-radius, var(--radius-s));\n    background: transparent;\n    box-shadow: none;\n    color: var(--icon-color);\n\n    &:hover {\n      background: var(--background-modifier-hover);\n      color: var(--text-normal);\n    }\n\n    svg {\n      width: var(--icon-s);\n      height: var(--icon-s);\n    }\n  }\n\n  button:focus-visible {\n    outline: var(--border-width) solid var(--interactive-accent);\n    outline-offset: var(--size-2-1);\n  }\n}\n\n.smart-env-pro-plugins-modal .pro-plugins-container.is-compact > .smart-plugins-store {\n  .smart-plugins-item-group > .setting-items > .pro-plugins-list-item {\n    padding-block: var(--size-4-2);\n  }\n\n  .smart-plugins-official-list, .smart-plugins-experimental-list {\n    gap: var(--size-4-1);\n  }\n\n  @container smart-plugins (width > 38em) {\n    .pro-plugins-list-item:not(:has(.smart-plugins-toggle-control):has(button[data-action="install"], [data-action="restart_obsidian"])) {\n      .setting-item-name {\n        grid-column: 1;\n      }\n\n      .setting-item-control {\n        grid-row: 1;\n      }\n    }\n  }\n}\n\n@container smart-plugins (max-width: 38em) {\n  .smart-env-pro-plugins-modal .pro-plugins-container > .smart-plugins-store {\n    .smart-plugins-item-group > .setting-items > .pro-plugins-list-item {\n      grid-template-columns: minmax(0, 1fr);\n      padding: var(--size-4-2) var(--size-4-3);\n\n      > .setting-item-control {\n        grid-area: auto / 1;\n        justify-content: flex-end;\n      }\n    }\n\n    .smart-plugins-editions {\n      flex-basis: 100%;\n      column-gap: var(--size-4-2);\n    }\n\n    .smart-plugins-login .setting-item, .smart-plugins-onboarding .setting-item {\n      flex-wrap: wrap;\n      gap: var(--size-4-2);\n      padding: var(--size-4-3);\n    }\n\n    .smart-plugins-login-actions, .smart-plugins-onboarding .setting-item-control {\n      flex-wrap: wrap;\n    }\n  }\n}\n\n@media (pointer: coarse) {\n  .smart-env-pro-plugins-modal .pro-plugins-container > .smart-plugins-store {\n    button:is(.smart-plugins-item-title, .smart-plugins-locked, .smart-plugins-benefit),\n    .smart-plugins-list-item-controls > :is(.smart-plugins-menu-button, .smart-plugins-settings) {\n      min-height: max(var(--input-height), var(--size-4-11, 2.75rem));\n    }\n  }\n}\n';
+
+// node_modules/obsidian-smart-env/node_modules/smart-utils/convert_to_time_until.js
+function convert_to_time_until(timestamp) {
+  const now = Date.now();
+  const ms = timestamp < 1e12 ? timestamp * 1e3 : timestamp;
+  const diff_ms = ms - now;
+  if (diff_ms < 0) return "expired";
+  const seconds = Math.floor(diff_ms / 1e3);
+  const intervals = [
+    { label: "decade", seconds: 31536e4 },
+    { label: "year", seconds: 31536e3 },
+    { label: "month", seconds: 2592e3 },
+    { label: "day", seconds: 86400 },
+    { label: "hour", seconds: 3600 },
+    { label: "minute", seconds: 60 },
+    { label: "second", seconds: 1 }
+  ];
+  for (const interval of intervals) {
+    const count = Math.floor(seconds / interval.seconds);
+    if (count >= 1) {
+      if (interval.label === "decade") {
+        return "never (lifetime access)";
+      }
+      return `in ${count} ${interval.label}${count > 1 ? "s" : ""}`;
+    }
+  }
+  return "in a few seconds";
+}
+
+// node_modules/obsidian-smart-env/utils/sc_oauth.js
+var import_obsidian27 = require("obsidian");
+var CLIENT_ID = "smart-plugins-op";
+var CLIENT_SECRET = "smart-plugins-op-secret";
+var ACCESS_TOKEN_SECRET_ID = "smart-plugins-oauth-access";
+var REFRESH_TOKEN_SECRET_ID = "smart-plugins-oauth-refresh";
+var oauth_session = Symbol.for("smart_plugins.oauth_session");
+var LEGACY_OAUTH_SUFFIX = "_smart_plugins_oauth_";
+function get_temporary_oauth_token_ids(env) {
+  const vault_name = env.obsidian_app.vault.getName().toLowerCase();
+  const vault_slug = vault_name.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 20) || "vault";
+  let vault_hash = 2166136261;
+  for (let i = 0; i < vault_name.length; i++) {
+    vault_hash ^= vault_name.charCodeAt(i);
+    vault_hash = Math.imul(vault_hash, 16777619);
+  }
+  const hash = (vault_hash >>> 0).toString(36).padStart(7, "0");
+  const prefix = `smart-plugins-oauth-${vault_slug}-${hash}`;
+  return {
+    access_token: `${prefix}-access`,
+    refresh_token: `${prefix}-refresh`
+  };
+}
+function get_legacy_oauth_token_ids(env) {
+  const vault_name = env.obsidian_app.vault.getName();
+  const safe_name = vault_name.toLowerCase().replace(/[^a-z0-9]/g, "_");
+  const prefix = `${safe_name}${LEGACY_OAUTH_SUFFIX}`;
+  return {
+    access_token: `${prefix}token`,
+    refresh_token: `${prefix}refresh`
+  };
+}
+function get_smart_plugins_token(env) {
+  return env.smart_secrets?.get_by_id(ACCESS_TOKEN_SECRET_ID) || "";
+}
+function bind_oauth_session(env, token, session = Symbol()) {
+  const refresh_token = get_refresh_token(env);
+  env[oauth_session] = (candidate) => candidate === token && get_refresh_token(env) === refresh_token ? session : null;
+  return session;
+}
+function get_smart_plugins_session(env) {
+  const token = get_smart_plugins_token(env);
+  if (!token) {
+    delete env[oauth_session];
+    return null;
+  }
+  return env[oauth_session]?.(token) ?? bind_oauth_session(env, token);
+}
+function get_refresh_token(env) {
+  return env.smart_secrets?.get_by_id(REFRESH_TOKEN_SECRET_ID) || "";
+}
+function set_token(env, secret_id, value) {
+  const token = String(value || "");
+  if (!token || !env.smart_secrets.set_by_id(secret_id, token) || env.smart_secrets.get_by_id(secret_id) !== token) {
+    throw new Error(
+      "Unable to store Smart Plugins OAuth credentials securely."
+    );
+  }
+}
+function set_oauth_tokens(env, tokens) {
+  try {
+    set_token(env, ACCESS_TOKEN_SECRET_ID, tokens.access_token);
+    if (tokens.refresh_token) {
+      set_token(env, REFRESH_TOKEN_SECRET_ID, tokens.refresh_token);
+    } else if (get_refresh_token(env)) {
+      env.smart_secrets.delete_by_id(REFRESH_TOKEN_SECRET_ID);
+      if (get_refresh_token(env)) throw new Error("Unable to clear the previous refresh token.");
+    }
+  } catch (error) {
+    env.smart_secrets.delete_by_id(ACCESS_TOKEN_SECRET_ID);
+    env.smart_secrets.delete_by_id(REFRESH_TOKEN_SECRET_ID);
+    throw error;
+  }
+}
+function migrate_token(env, secret_id, temporary_id, legacy_id) {
+  let secure_value = env.smart_secrets.get_by_id(secret_id);
+  const temporary_value = env.smart_secrets.get_by_id(temporary_id);
+  if (temporary_value) {
+    if (secure_value && secure_value !== temporary_value) {
+      console.warn(
+        "Smart Plugins OAuth migration found conflicting secure credentials."
+      );
+    } else {
+      if (!secure_value) {
+        try {
+          set_token(env, secret_id, temporary_value);
+          secure_value = temporary_value;
+        } catch (_error) {
+          console.warn(
+            "Smart Plugins OAuth migration could not move temporary credentials securely."
+          );
+          return;
+        }
+      }
+      env.smart_secrets.delete_by_id(temporary_id);
+    }
+  }
+  const legacy_value = localStorage.getItem(legacy_id);
+  if (!legacy_value) return;
+  if (secure_value && secure_value !== legacy_value) {
+    console.warn(
+      "Smart Plugins OAuth migration found conflicting legacy credentials."
+    );
+    return;
+  }
+  if (!secure_value) {
+    try {
+      set_token(env, secret_id, legacy_value);
+    } catch (_error) {
+      console.warn(
+        "Smart Plugins OAuth migration could not store legacy credentials securely."
+      );
+      return;
+    }
+  }
+  localStorage.removeItem(legacy_id);
+}
+function clear_smart_plugins_tokens(env) {
+  delete env._smart_plugins_oauth_state;
+  delete env[oauth_session];
+  const temporary_ids = get_temporary_oauth_token_ids(env);
+  const legacy_ids = get_legacy_oauth_token_ids(env);
+  env.smart_secrets?.delete_by_id(ACCESS_TOKEN_SECRET_ID);
+  env.smart_secrets?.delete_by_id(REFRESH_TOKEN_SECRET_ID);
+  env.smart_secrets?.delete_by_id(temporary_ids.access_token);
+  env.smart_secrets?.delete_by_id(temporary_ids.refresh_token);
+  localStorage.removeItem(legacy_ids.access_token);
+  localStorage.removeItem(legacy_ids.refresh_token);
+}
+function migrate_legacy_oauth_tokens(env) {
+  const temporary_ids = get_temporary_oauth_token_ids(env);
+  const legacy_ids = get_legacy_oauth_token_ids(env);
+  migrate_token(
+    env,
+    ACCESS_TOKEN_SECRET_ID,
+    temporary_ids.access_token,
+    legacy_ids.access_token
+  );
+  migrate_token(
+    env,
+    REFRESH_TOKEN_SECRET_ID,
+    temporary_ids.refresh_token,
+    legacy_ids.refresh_token
+  );
+}
+async function exchange_code_for_tokens(code, env, is_current = () => true) {
+  const url = `${get_smart_server_url()}/auth/oauth_exchange2`;
+  const resp = await (0, import_obsidian27.requestUrl)({
+    url,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      client_id: CLIENT_ID,
+      client_secret: CLIENT_SECRET,
+      code
+    })
+  });
+  if (!is_current()) return;
+  if (resp.status !== 200) {
+    throw new Error(`OAuth exchange error ${resp.status} ${resp.text}`);
+  }
+  const { access_token, refresh_token } = resp.json;
+  if (!access_token) {
+    throw new Error("No access_token in response");
+  }
+  delete env[oauth_session];
+  set_oauth_tokens(env, { access_token, refresh_token });
+}
+
+// node_modules/obsidian-smart-env/src/components/smart-plugins/list.js
+var PRO_PLUGINS_URL = "https://smartconnections.app/pro-plugins/";
+var pro_benefits = /* @__PURE__ */ new Map([
+  ["smart-connections", "Limit matches to one project folder with Pro"],
+  ["smart-context", "Include just one section with Pro"],
+  ["smart-chatgpt", "Keep conversations in your notes with Pro"]
+]);
 function build_html17(env, params = {}) {
   return `
     <div class="pro-plugins-container">
       <div class="setting-group smart-plugins-store">
         <div class="smart-plugins-login"></div>
-        <div class="smart-plugins-intro" role="group" aria-label="Smart Plugin tracks">${SMART_PLUGINS_DESC}</div>
+        <div class="smart-plugins-tools">
+          <button type="button" class="clickable-icon smart-plugins-search-button" aria-label="Search plugins" aria-expanded="false"></button>
+          <button type="button" class="clickable-icon smart-plugins-filter-button" aria-label="Filter and manage plugins" aria-haspopup="menu"></button>
+        </div>
+        <div class="smart-plugins-toolbar" hidden>
+          <div class="smart-plugins-search"></div>
+          <button type="button" class="smart-plugins-reset" hidden></button>
+          <span class="smart-plugins-count" role="status"></span>
+        </div>
         <div class="smart-plugins-server-message callout" data-callout="note" style="display:none;">
           <div class="callout-title">
             <div class="callout-icon"></div>
@@ -25598,11 +26794,10 @@ function build_html17(env, params = {}) {
           </div>
           <div class="smart-plugins-experimental-list"></div>
         </div>
-        <div class="smart-plugins-marketing-section">
-          <div class="smart-plugins-marketing-title">More from Smart Plugins</div>
-          <p class="smart-plugins-footer">${PRO_PLUGINS_FOOTER}</p>
-          <div class="smart-plugins-referral"></div>
-        </div>
+        <details class="smart-plugins-getting-started">
+          <summary>Getting started email series</summary>
+          <div class="smart-plugins-onboarding"></div>
+        </details>
       </div>
     </div>
   `;
@@ -25612,18 +26807,137 @@ async function render19(env, params = {}) {
   const html = build_html17.call(this, env, params);
   const frag = this.create_doc_fragment(html);
   const container = frag.firstElementChild;
-  post_process17.call(this, env, container, params);
+  post_process17.call(this, env, container, params).catch((error) => {
+    console.error("[smart-plugins:list] Store render failed:", error);
+  });
   return container;
+}
+function get_benefit_item(items, result, context_id) {
+  if (result.rejected || normalize_positive_epoch_ms(result.sub_exp)) return;
+  if (items.some((item) => item.is_entitled || item.item_sub_exp || item.pro_companion?.item_sub_exp || item.installed_type === "pro")) return;
+  return items.find((item) => (!context_id || item.plugin_id === context_id) && pro_benefits.has(item.plugin_id) && item.installed_type === "core" && item.is_loaded && !item.is_deferred && !item.pending_install && !item.should_update && (item.has_pro_plugin || item.pro_companion));
+}
+function setup_filters(container, app2, experimental_section) {
+  const toolbar = container.querySelector(".smart-plugins-toolbar");
+  if (!toolbar) return;
+  const find = container.querySelector(".smart-plugins-search-button");
+  const filter = container.querySelector(".smart-plugins-filter-button");
+  const reset = toolbar.querySelector(".smart-plugins-reset");
+  const count = toolbar.querySelector(".smart-plugins-count");
+  const search = new import_obsidian28.SearchComponent(toolbar.querySelector(".smart-plugins-search"));
+  search.setPlaceholder("Search plugins...");
+  search.inputEl.setAttribute("aria-label", "Search plugins");
+  (0, import_obsidian28.setIcon)(find, "search");
+  (0, import_obsidian28.setIcon)(filter, "list-filter");
+  const scopes = [
+    ["All plugins", () => true],
+    ["Installed", (item) => item.is_installed],
+    ["Enabled", (item) => item.is_installed && item.is_enabled],
+    ["Disabled", (item) => item.is_installed && !item.is_enabled],
+    ["Updates", (item) => !item.pending_disable && item.should_update],
+    ["Needs reload", (item) => item.is_deferred || item.pending_disable || item.has_outdated_env_compatibility],
+    ["Not installed", (item) => !item.is_installed],
+    ["Core installed", (item) => item.installed_type === "core"],
+    ["Pro installed", (item) => item.installed_type === "pro"]
+  ];
+  let rows = [];
+  let scope = scopes[0];
+  let compact = false;
+  let searching = false;
+  let query = [];
+  const matches_query = (text) => query.every((word) => text.includes(word));
+  const apply = () => {
+    query = search.inputEl.value.trim().toLowerCase().split(/\s+/).map((word) => word.replace(/^v(?=\d+\.)/, ""));
+    const filtered = scope !== scopes[0];
+    const managing = searching || filtered || compact || !!search.inputEl.value;
+    let matches = 0;
+    let experimental = false;
+    for (const { item, element, text } of rows) {
+      element.hidden = !scope[1](item) || !matches_query(text);
+      if (element.hidden) continue;
+      matches++;
+      if (item.is_experimental) experimental = true;
+    }
+    experimental_section.style.display = experimental ? "" : "none";
+    container.classList.toggle("is-compact", compact);
+    container.classList.toggle("is-managing", managing);
+    toolbar.hidden = !managing;
+    reset.hidden = !filtered;
+    reset.textContent = scope[0] + " \xD7";
+    reset.setAttribute("aria-label", "Clear " + scope[0] + " filter");
+    find.setAttribute("aria-expanded", String(managing));
+    filter.classList.toggle("is-active", filtered || compact);
+    count.textContent = matches ? matches + (matches === 1 ? " plugin" : " plugins") : "No matching plugins";
+  };
+  const show_search = (open2) => {
+    searching = open2;
+    if (!open2) search.setValue("");
+    apply();
+    if (open2) search.inputEl.focus();
+    else find.focus();
+  };
+  search.onChange(apply);
+  search.inputEl.addEventListener("focus", () => {
+    searching = true;
+  });
+  container.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const from_search = event.target === search.inputEl;
+    if (from_search ? event.key !== "ArrowDown" : !event.target?.classList?.contains("smart-plugins-item-title")) return;
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    const visible = rows.filter((row) => !row.element.hidden);
+    const index = from_search ? -1 : visible.findIndex((row) => row.element.contains(event.target));
+    const next = event.key === "Home" ? 0 : event.key === "End" ? visible.length - 1 : index + (event.key === "ArrowDown" ? 1 : -1);
+    event.preventDefault();
+    if (next < 0) show_search(true);
+    else visible[next]?.element.querySelector(".smart-plugins-item-title")?.focus();
+  });
+  search.inputEl.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    event.preventDefault();
+    if (search.inputEl.value) {
+      search.setValue("");
+      apply();
+    } else show_search(false);
+  });
+  find.addEventListener("click", () => show_search(!searching || compact || scope !== scopes[0]));
+  reset.addEventListener("click", () => {
+    scope = scopes[0];
+    apply();
+    (toolbar.hidden ? filter : search.inputEl).focus();
+  });
+  filter.addEventListener("click", (event) => {
+    const menu = new import_obsidian28.Menu(app2);
+    menu.addItem((entry) => entry.setTitle(compact ? "Classic list" : "Compact list").setIcon(compact ? "rows-2" : "list").onClick(() => {
+      compact = !compact;
+      apply();
+    }));
+    menu.addSeparator();
+    for (const option of scopes) {
+      const total = rows.filter(({ item, text }) => matches_query(text) && option[1](item)).length;
+      menu.addItem((entry) => entry.setTitle(option[0] + " (" + total + ")").setChecked(scope === option).onClick(() => {
+        scope = option;
+        apply();
+      }));
+    }
+    menu.showAtMouseEvent(event);
+  });
+  return (entries) => {
+    rows = entries;
+    apply();
+  };
 }
 async function post_process17(env, container, params = {}) {
   const plugin = env.plugin || null;
-  const app2 = plugin?.app || window.app;
-  const oauth_storage_prefix = get_oauth_storage_prefix(app2);
+  const app2 = env.obsidian_app;
   const login_container = container.querySelector(".smart-plugins-login");
-  const referral_container = container.querySelector(".smart-plugins-referral");
+  const onboarding_container = container.querySelector(".smart-plugins-onboarding");
   const official_list_el = container.querySelector(".smart-plugins-official-list");
   const experimental_section_el = container.querySelector(".smart-plugins-experimental-section");
   const experimental_list_el = container.querySelector(".smart-plugins-experimental-list");
+  const filter_rows = setup_filters(container, app2, experimental_section_el);
+  let context_id = params.context_id === "smart-environment" ? null : params.context_id;
   const server_message_el = container.querySelector(".smart-plugins-server-message");
   const server_message_icon_el = server_message_el?.querySelector(".callout-icon");
   const server_message_title_el = server_message_el?.querySelector(".callout-title-inner");
@@ -25636,167 +26950,202 @@ async function post_process17(env, container, params = {}) {
   };
   container.addEventListener("click", handle_pro_badge_click);
   const render_component = env.smart_components.render_component.bind(env.smart_components);
-  const render_login = async (login_params = {}) => {
+  const render_login = async (login_params, is_current) => {
     const login_el = await render_component("smart_plugins_login", env, {
       ...params,
       ...login_params
     });
+    if (!is_current()) return;
     this.empty(login_container);
     if (login_el) login_container.appendChild(login_el);
   };
-  const render_referrals = async (referral_params = {}) => {
-    const referral_el = await render_component("smart_plugins_referral", env, {
-      ...params,
-      ...referral_params
-    });
-    this.empty(referral_container);
-    if (referral_el) referral_container.appendChild(referral_el);
+  const render_onboarding = async (is_current) => {
+    const onboarding_el = await render_component("smart_plugins_onboarding", env, params);
+    if (!is_current()) return;
+    this.empty(onboarding_container);
+    if (onboarding_el) onboarding_container.appendChild(onboarding_el);
   };
-  const render_markdown = async (target_el, markdown = "") => {
-    if (!target_el) return;
-    this.empty(target_el);
-    const safe_markdown = String(markdown || "").trim();
-    if (!safe_markdown) return;
-    await import_obsidian27.MarkdownRenderer.render(app2, safe_markdown, target_el, "", plugin);
-    target_el.querySelectorAll("a").forEach((a) => {
-      a.setAttribute("target", "_external");
-    });
+  const render_server_message = async (message, warning, is_current) => {
+    if (!is_current()) return;
+    if (server_message_el?.style) server_message_el.style.display = message ? "" : "none";
+    server_message_el?.setAttribute?.("data-callout", warning ? "warning" : "note");
+    if (server_message_title_el) server_message_title_el.textContent = warning ? "Account message" : "Store message";
+    if (server_message_icon_el) (0, import_obsidian28.setIcon)(server_message_icon_el, warning ? "alert-triangle" : "info");
+    if (!server_message_content_el) return;
+    this.empty(server_message_content_el);
+    if (!message) return;
+    server_message_content_el.textContent = message;
+    const staging = this.create_doc_fragment("<div></div>").firstElementChild;
+    await import_obsidian28.MarkdownRenderer.render(app2, message, staging, "", plugin);
+    if (!is_current() || server_message_el.style.display === "none") return;
+    staging.querySelectorAll("a").forEach((link) => link.setAttribute("target", "_external"));
+    this.empty(server_message_content_el);
+    server_message_content_el.appendChild(staging);
   };
-  const render_server_message = async (message = "", opts = {}) => {
-    const safe_message = String(message || "").trim();
-    if (!safe_message) {
-      if (server_message_el?.style) server_message_el.style.display = "none";
-      if (server_message_content_el) this.empty(server_message_content_el);
-      return;
-    }
-    const safe_title = String(opts.title || "Store message").trim() || "Store message";
-    const callout_type = String(opts.callout_type || "note").trim() || "note";
-    if (server_message_el?.style) server_message_el.style.display = "";
-    server_message_el?.setAttribute?.("data-callout", callout_type);
-    if (server_message_title_el) server_message_title_el.textContent = safe_title;
-    if (server_message_content_el) await render_markdown(server_message_content_el, safe_message);
-    if (server_message_icon_el) {
-      (0, import_obsidian27.setIcon)(server_message_icon_el, callout_type === "warning" ? "alert-triangle" : "info");
-    }
-  };
-  const render_plugin_items = async (list_container, plugin_items = []) => {
-    this.empty(list_container);
+  const render_plugin_items = async (plugin_items, current, benefit_item) => {
+    const rows = [];
     for (const item of plugin_items) {
       const row = await render_component("smart_plugins_list_item", item, {
         ...params,
         app: app2,
         env,
-        token: item.auth_token,
-        sub_exp: item.root_sub_exp
+        sub_exp: item.root_sub_exp,
+        pro_benefit: item === benefit_item ? pro_benefits.get(item.plugin_id) : ""
       });
+      if (!current()) return [];
       if (!row) continue;
-      if (item.has_group_ui) {
-        list_container.appendChild(row);
-        continue;
+      let element = row;
+      if (!item.has_group_ui) {
+        const group_frag = this.create_doc_fragment('<div class="setting-group smart-plugins-item-group"><div class="setting-items"></div></div>');
+        element = group_frag.firstElementChild;
+        element.querySelector(".setting-items").appendChild(row);
       }
-      const group_frag = this.create_doc_fragment('<div class="setting-group smart-plugins-item-group"><div class="setting-items"></div></div>');
-      const group_el = group_frag.firstElementChild;
-      const group_items_el = group_el.querySelector(".setting-items");
-      group_items_el.appendChild(row);
-      list_container.appendChild(group_el);
+      const text = [
+        item.plugin_id,
+        item.formatted_name,
+        item.installed_version,
+        item.loaded_version,
+        ...item.tags,
+        ...[item.core_plugin, item.pro_plugin || item.pro_companion?.pro_plugin].filter(Boolean).flatMap((plugin2) => [plugin2.plugin_id, plugin2.item_type, plugin2.version, get_plugin_description(plugin2)])
+      ].join(" ").toLowerCase();
+      rows.push({ item, element, text });
     }
+    return rows;
   };
-  let viewed_event_emitted = false;
-  let handled_token_rejection = false;
-  const render_smart_plugins = async () => {
-    const token = localStorage.getItem(oauth_storage_prefix + "token") || "";
-    const has_token = Boolean(token);
-    if (!viewed_event_emitted) {
-      viewed_event_emitted = true;
-      emit_store_event(env, "pro_plugins:viewed", params, {
-        event_source: "smart_plugins_list",
-        recommended_track: "pro"
-      });
-    }
-    await render_login({
-      auth_state: has_token ? "checking" : "signed_out",
-      sub_exp: null
-    });
-    this.empty(referral_container);
-    await render_server_message();
-    experimental_section_el.style.display = "none";
-    this.empty(experimental_list_el);
-    try {
-      let resp = await fetch_server_plugin_list(token);
-      let auth_state = has_token ? "signed_in" : "signed_out";
-      let server_message = String(resp?.message || "").trim();
-      if (resp?.status === 401 && has_token) {
-        auth_state = "invalid";
-        if (!handled_token_rejection) {
-          handled_token_rejection = true;
-          emit_store_event(env, "pro_plugins:oauth_token_rejected", params, {
-            level: "warning",
-            message: "Session expired. Please log in again.",
-            event_source: "smart_plugins_list",
-            recommended_track: "pro"
-          });
-        }
-        server_message = build_invalid_credentials_message(server_message);
-        const guest_resp = await fetch_server_plugin_list("");
-        if (guest_resp?.status === 200) {
-          resp = {
-            ...guest_resp,
-            status: resp.status
-          };
-        } else {
-          resp = {
-            list: [],
-            sub_exp: null,
-            status: resp.status
-          };
-        }
-      } else {
-        handled_token_rejection = false;
-      }
-      if (resp?.status && ![200, 401].includes(resp.status)) {
-        throw new Error(`plugin_list error ${resp.status}: ${resp?.message || "Unknown error"}`);
-      }
-      const sub_exp = resp?.sub_exp ?? null;
-      await render_login({
-        auth_state,
-        sub_exp
-      });
-      await render_referrals({
-        token: auth_state === "signed_in" ? token : "",
-        sub_exp,
-        auth_state
-      });
-      await render_server_message(server_message, {
-        callout_type: auth_state === "invalid" ? "warning" : "note",
-        title: auth_state === "invalid" ? "Account message" : "Store message"
-      });
-      SMART_PLUGINS_LIST = await hydrate_plugins_list(resp, env, {
-        root_sub_exp: sub_exp
-      });
-      const {
-        official_items,
-        experimental_items
-      } = partition_plugin_items(SMART_PLUGINS_LIST);
-      await render_plugin_items(official_list_el, official_items);
-      if (experimental_items.length) {
-        experimental_section_el.style.display = "";
-        await render_plugin_items(experimental_list_el, experimental_items);
-      } else {
-        experimental_section_el.style.display = "none";
-        this.empty(experimental_list_el);
-      }
-    } catch (err) {
-      console.error("[smart-plugins:list] Failed to fetch plugin list:", err);
+  let disposed = false;
+  let generation = 0;
+  let paint_id = 0;
+  let last_session;
+  let painted = false;
+  const repaint = async (result, is_current) => {
+    const id = ++paint_id;
+    const current = () => !disposed && id === paint_id;
+    const change = app2.plugins._smart_plugin_change;
+    if (change) await change;
+    if (!current() || !is_current()) return;
+    if (plugin_recovery_required(env)) {
+      filter_rows?.([]);
       this.empty(official_list_el);
       this.empty(experimental_list_el);
       experimental_section_el.style.display = "none";
-      await render_server_message();
-      official_list_el.appendChild(this.create_doc_fragment('<div class="error"><p>Failed to load plugin information.</p><button class="retry">Retry</button></div>'));
-      SMART_PLUGINS_LIST = default_smart_plugins_list();
-      const retry_button = official_list_el.querySelector(".retry");
-      if (retry_button) {
-        retry_button.addEventListener("click", render_smart_plugins);
+      const message = env.smart_plugins_recovery_required === true ? "Check installed plugin files and restore any incomplete changes. Reload Obsidian before continuing." : "Could not verify installed plugins. Reload Obsidian before continuing.";
+      official_list_el.appendChild(this.create_doc_fragment(`<div class="error" role="alert">${message}</div>`));
+      return;
+    }
+    const groups = build_plugin_groups(result.catalog, app2.plugins.manifests, env.pending_plugin_installs);
+    if (env.pending_plugin_installs) {
+      const changed = await reconcile_pending_installs(env, groups);
+      if (!current() || !is_current()) return;
+      if (changed || app2.plugins._smart_plugin_change) return repaint(result, is_current);
+    }
+    const official_items = [];
+    const experimental_items = [];
+    for (const group of groups.values()) {
+      const item = new PluginListItem(env, group, { root_sub_exp: result.sub_exp });
+      const section = item.is_experimental ? experimental_items : official_items;
+      section.push(item);
+    }
+    for (const section of [official_items, experimental_items]) {
+      const chat = section.find((item) => item.plugin_id === "smart-chatgpt" && item.installed_type === "core");
+      const pro = section.find((item) => item.plugin_id === "smart-chat" && item.has_pro_plugin);
+      if (chat && !chat.has_pro_plugin && pro && !pro.has_core_plugin && !pro.is_installed && !pro.is_entitled) {
+        chat.pro_companion = pro;
+        section.splice(section.indexOf(pro), 1);
       }
+    }
+    const benefit_item = get_benefit_item([...official_items, ...experimental_items], result, context_id);
+    const official = await render_plugin_items(official_items, current, benefit_item);
+    if (!current()) return;
+    const experimental = await render_plugin_items(experimental_items, current, benefit_item);
+    if (!current() || !is_current()) return;
+    const stale = (item) => !item.selection_current() || item.pro_companion && !item.pro_companion.selection_current();
+    if (official_items.some(stale) || experimental_items.some(stale)) return;
+    let scroller = container;
+    while (scroller && !scroller.scrollTop) scroller = scroller.parentElement;
+    const scroll_top = scroller?.scrollTop;
+    this.empty(official_list_el);
+    this.empty(experimental_list_el);
+    for (const row of official) official_list_el.appendChild(row.element);
+    for (const row of experimental) experimental_list_el.appendChild(row.element);
+    experimental_section_el.style.display = experimental_items.length ? "" : "none";
+    if (benefit_item) context_id = benefit_item.plugin_id;
+    filter_rows?.([...official, ...experimental]);
+    if (scroller) scroller.scrollTop = scroll_top;
+  };
+  const render_smart_plugins = async (event = {}) => {
+    if (disposed) return;
+    const session = get_smart_plugins_session(env);
+    const local_only = event.local_only === true;
+    const render_id = local_only ? generation : ++generation;
+    const is_current = () => !disposed && render_id === generation && session === get_smart_plugins_session(env) && is_current_plugin_env(env, app2);
+    const shared = env._smart_plugins_catalog;
+    const available = shared?.session === session && shared.result;
+    const reset = last_session !== session || local_only && painted && !available;
+    if (reset) {
+      ++paint_id;
+      last_session = session;
+      painted = false;
+      filter_rows?.([]);
+      this.empty(official_list_el);
+      this.empty(experimental_list_el);
+      experimental_section_el.style.display = "none";
+      this.empty(login_container);
+      if (server_message_el) server_message_el.style.display = "none";
+      if (server_message_content_el) this.empty(server_message_content_el);
+    }
+    try {
+      if (local_only) {
+        if (reset) {
+          official_list_el.appendChild(this.create_doc_fragment('<button class="retry">Refresh Smart Plugins</button>'));
+          official_list_el.querySelector(".retry")?.addEventListener("click", render_smart_plugins);
+          await render_login({ auth_state: session ? "checking" : "signed_out", sub_exp: null }, is_current);
+        } else if (painted) {
+          await repaint(available, is_current);
+        }
+        return;
+      }
+      const [result] = await Promise.all([
+        read_smart_plugins_catalog(env, {
+          get_session: get_smart_plugins_session,
+          get_token: get_smart_plugins_token,
+          authenticated: Boolean(session),
+          auth_event: build_store_event_payload(params, {
+            event_source: "smart_plugins_list",
+            recommended_track: "pro"
+          }),
+          fetch_list: (token = get_smart_plugins_token(env)) => fetch_server_plugin_list(token),
+          request_url: import_obsidian28.requestUrl
+        }),
+        !painted && render_login({ auth_state: session ? "checking" : "signed_out", sub_exp: null }, is_current)
+      ]);
+      if (!result || !is_current()) return;
+      await render_login({
+        auth_state: result.rejected ? "invalid" : session ? "signed_in" : "signed_out",
+        sub_exp: result.sub_exp
+      }, is_current);
+      if (!is_current()) return;
+      render_onboarding(is_current).catch(console.error);
+      render_server_message(
+        result.rejected ? build_invalid_credentials_message(result.message) : result.message,
+        result.rejected,
+        is_current
+      ).catch(console.error);
+      if (!is_current()) return;
+      painted = true;
+      await repaint(result, is_current);
+    } catch (err) {
+      if (!is_current()) return;
+      console.error("[smart-plugins:list] Failed to refresh Store:", err);
+      ++paint_id;
+      painted = false;
+      filter_rows?.([]);
+      this.empty(official_list_el);
+      this.empty(experimental_list_el);
+      experimental_section_el.style.display = "none";
+      if (server_message_el) server_message_el.style.display = "none";
+      official_list_el.appendChild(this.create_doc_fragment('<div class="error"><p>Failed to load plugin information.</p><button class="retry">Retry</button></div>'));
+      const retry_button = official_list_el.querySelector(".retry");
+      if (retry_button) retry_button.addEventListener("click", render_smart_plugins);
     }
   };
   const disposers = [];
@@ -25805,20 +27154,28 @@ async function post_process17(env, container, params = {}) {
   disposers.push(env.events.on("pro_plugins:logged_out", render_smart_plugins));
   disposers.push(env.events.on("smart_plugins:store_refresh", render_smart_plugins));
   disposers.push(env.events.on("pro_plugins:refresh", render_smart_plugins));
-  this.attach_disposer?.(container, disposers);
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    disposers.forEach((disposer) => disposer?.());
+    params.signal?.removeEventListener("abort", dispose);
+  };
+  if (params.signal?.aborted) {
+    dispose();
+    return container;
+  }
+  params.signal?.addEventListener("abort", dispose, { once: true });
+  if (!params.signal) this.attach_disposer?.(container, dispose);
+  emit_store_event(env, "pro_plugins:viewed", params, {
+    event_source: "smart_plugins_list",
+    recommended_track: "pro"
+  });
   await render_smart_plugins();
   return container;
 }
 function build_pro_plugins_url(source = "") {
   const safe_source = String(source || "").trim() || "plugin-store-pro-badge";
   return `${PRO_PLUGINS_URL}?utm_source=${encodeURIComponent(safe_source)}`;
-}
-function normalize_release_version(value) {
-  const normalized_value = String(value || "").trim();
-  if (!normalized_value) {
-    return "";
-  }
-  return normalized_value.replace(/^v/i, "");
 }
 function get_source_surface(params = {}) {
   const source_surface = String(
@@ -25838,88 +27195,16 @@ function build_store_event_payload(params = {}, extra = {}) {
 function emit_store_event(env, event_key, params = {}, extra = {}) {
   env?.events?.emit?.(event_key, build_store_event_payload(params, extra));
 }
-async function hydrate_plugins_list(server_resp, env, params = {}) {
-  const smart_plugins_list = default_smart_plugins_list();
-  const { list = [] } = server_resp || {};
-  for (const server_item of list) {
-    const server_item_type = get_plugin_item_type(server_item) || "pro";
-    const local_item = smart_plugins_list.find((item) => {
-      return item.plugin_id === server_item.plugin_id && get_plugin_item_type(item) === server_item_type;
-    });
-    if (!local_item) {
-      smart_plugins_list.push({
-        item_type: server_item_type,
-        ...server_item
-      });
-      continue;
-    }
-    Object.assign(local_item, server_item, {
-      item_type: server_item_type
-    });
-  }
-  await hydrate_core_plugin_versions(smart_plugins_list);
-  return build_plugin_list_items(smart_plugins_list, env, params);
-}
-async function hydrate_core_plugin_versions(smart_plugins_list = []) {
-  for (const item of smart_plugins_list) {
-    if (get_plugin_item_type(item) !== "core") continue;
-    const repo = get_plugin_repo(item);
-    if (!repo) continue;
-    try {
-      const { json: release } = await (0, import_obsidian27.requestUrl)({
-        url: `https://api.github.com/repos/${repo}/releases/latest`,
-        method: "GET",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        contentType: "application/json"
-      });
-      const version4 = normalize_release_version(
-        release?.tag_name || release?.name || item?.version || ""
-      );
-      if (version4) {
-        item.version = version4;
-      }
-      const last_updated = Date.parse(
-        release?.published_at || release?.created_at || release?.updated_at || ""
-      );
-      if (Number.isFinite(last_updated) && last_updated > 0) {
-        item.last_updated = last_updated;
-      }
-    } catch (error) {
-      console.warn(`[smart-plugins:list] Failed to hydrate latest core release for ${repo}`, error);
-    }
-  }
-}
-function build_plugin_list_items(smart_plugins_list = [], env, params = {}) {
-  const plugin_map = /* @__PURE__ */ new Map();
-  for (const plugin of smart_plugins_list) {
-    const group_key = get_plugin_group_key(plugin);
-    if (!plugin_map.has(group_key)) {
-      plugin_map.set(group_key, { core: null, pro: null });
-    }
-    const plugin_group = plugin_map.get(group_key);
-    if (get_plugin_item_type(plugin) === "core") {
-      plugin_group.core = plugin;
-    } else {
-      plugin_group.pro = plugin;
-    }
-  }
-  return Array.from(plugin_map.values()).map((plugin_group) => {
-    return new PluginListItem(env, plugin_group, params);
-  });
-}
 var PluginListItem = class {
   constructor(env, plugins = {}, params = {}) {
     this.env = env;
     this.app = env.obsidian_app;
-    this.core_plugin = plugins.core || null;
-    this.pro_plugin = plugins.pro || null;
+    this.plugin_group = plugins;
+    this.core_plugin = plugins.core && { ...plugins.core };
+    this.pro_plugin = plugins.pro && { ...plugins.pro };
+    this.session = env._smart_plugins_catalog?.session;
     this.root_sub_exp = normalize_positive_epoch_ms(params.root_sub_exp);
-  }
-  get auth_token() {
-    const oauth_storage_prefix = get_oauth_storage_prefix(this.app);
-    return localStorage.getItem(oauth_storage_prefix + "token") || "";
+    this.selection = get_plugin_install_state(env, this.plugin_id, plugins);
   }
   get plugin_id() {
     return String(
@@ -25949,42 +27234,29 @@ var PluginListItem = class {
     return this.env?.pending_plugin_installs?.[this.plugin_id] || null;
   }
   get pending_disable() {
-    return this.env?.pending_plugin_disables?.[this.plugin_id] === true;
+    return plugin_disable_pending(this.env, this.plugin_id);
   }
   get is_enabled() {
     return this.app.plugins.enabledPlugins.has(this.plugin_id);
   }
-  get env_plugin_state() {
-    return this.env?.plugin_states?.[this.plugin_id] || null;
+  get running_plugin() {
+    return plugin_is_running(this.app, this.plugin_id) ? this.app.plugins.plugins[this.plugin_id] : null;
   }
   get installed_type() {
-    const pending_item_type = get_plugin_item_type(this.pending_install);
-    if (pending_item_type === "core" || pending_item_type === "pro") {
-      return pending_item_type;
-    }
-    if (!this.installed_manifest) return null;
-    if (this.has_pro_plugin && !this.has_core_plugin) {
-      return "pro";
-    }
-    if (this.has_core_plugin && !this.has_pro_plugin) {
-      return "core";
-    }
-    return infer_installed_plugin_type({
-      plugin_id: this.plugin_id,
-      manifest_name: this.installed_manifest.name
+    return resolve_installed_type({
+      manifest: this.installed_manifest,
+      pending_install: this.pending_install,
+      plugin_group: this.plugin_group
     });
   }
-  get installed_plugin() {
-    return this.get_track_plugin(this.installed_type);
-  }
   get loaded_version() {
-    return this.app.plugins.plugins[this.plugin_id]?.manifest?.version || null;
+    return this.running_plugin?.manifest?.version || null;
   }
   get loaded_env_version() {
-    return this.app.plugins.plugins[this.plugin_id]?.SmartEnv?.version || "";
+    return this.running_plugin?.SmartEnv?.version || "";
   }
   get installed_version() {
-    return normalize_release_version(this.pending_install?.version) || this.installed_manifest?.version || null;
+    return normalize_release_version(this.pending_install?.version) || normalize_release_version(this.installed_manifest?.version) || null;
   }
   get is_entitled() {
     return this.pro_plugin?.entitled === true;
@@ -25997,18 +27269,6 @@ var PluginListItem = class {
   }
   get is_experimental() {
     return this.tags.includes("experimental");
-  }
-  get canonical_url() {
-    if (!this.has_group_ui) {
-      return this.get_track_canonical_url(this.display_item_type);
-    }
-    return this.get_track_canonical_url(this.installed_type || "pro") || this.get_track_canonical_url("core") || "";
-  }
-  get details_url() {
-    if (!this.has_group_ui) {
-      return this.get_track_details_url(this.display_item_type);
-    }
-    return this.get_track_details_url(this.installed_type || "pro") || this.get_track_details_url("core") || "";
   }
   get item_sub_exp() {
     return normalize_positive_epoch_ms(this.pro_plugin?.sub_exp);
@@ -26038,12 +27298,10 @@ var PluginListItem = class {
     return get_plugin_description(this.primary_plugin);
   }
   get is_loaded() {
-    if (!this.installed_type) return false;
-    return this.is_enabled && this.env_plugin_state === "loaded";
+    return Boolean(this.installed_type && this.is_enabled && plugin_is_active(this.env, this.plugin_id));
   }
   get is_deferred() {
-    if (!this.installed_type) return false;
-    return this.is_enabled && (this.env_plugin_state === "deferred" || this.loaded_version && this.installed_version && this.loaded_version !== this.installed_version);
+    return Boolean(this.installed_type && this.is_enabled && plugin_reload_required(this.env, this.plugin_id, this.installed_version));
   }
   get should_update() {
     const installed_type = this.installed_type;
@@ -26052,10 +27310,9 @@ var PluginListItem = class {
     return should_offer_plugin_update({
       item_type: installed_type,
       installed_type,
-      is_entitled: installed_type === "pro" ? this.is_entitled : true,
+      is_entitled: this.is_entitled,
       server_version: normalize_release_version(installed_plugin?.version),
-      installed_version: this.installed_version,
-      compare_versions
+      installed_version: this.installed_version
     });
   }
   get has_outdated_env_compatibility() {
@@ -26064,7 +27321,7 @@ var PluginListItem = class {
     return should_signal_outdated_env_compatibility({
       item_type: installed_type,
       installed_type,
-      is_entitled: installed_type === "pro" ? this.is_entitled : true,
+      is_entitled: this.is_entitled,
       is_enabled: this.is_enabled,
       is_loaded: this.is_loaded,
       is_deferred: this.is_deferred,
@@ -26075,32 +27332,26 @@ var PluginListItem = class {
     return Boolean(this.installed_type);
   }
   get computed_state() {
-    const computed_state = compute_plugin_list_item_state({
+    const { row, track_states } = compute_plugin_list_item_state({
       has_core_plugin: this.has_core_plugin,
       has_pro_plugin: this.has_pro_plugin,
       display_item_type: this.display_item_type,
       installed_type: this.installed_type,
       is_entitled: this.is_entitled,
-      should_update: this.pending_disable ? false : this.should_update,
-      has_outdated_env_compatibility: this.pending_disable ? false : this.has_outdated_env_compatibility,
+      should_update: !this.pending_disable && this.should_update,
+      has_outdated_env_compatibility: this.has_outdated_env_compatibility,
       is_deferred: this.is_deferred || this.pending_disable,
-      is_loaded: this.pending_disable ? false : this.is_loaded,
-      is_enabled: this.is_enabled || this.pending_disable
+      is_loaded: this.is_loaded,
+      is_enabled: this.is_enabled
     });
-    const hydrate_track_state = (track_state) => {
-      if (!track_state) return null;
-      return {
-        ...track_state,
-        plugin: this.get_track_plugin(track_state.item_type),
-        control_specs: this.get_control_specs_for_state(track_state.control_state, track_state.item_type)
-      };
-    };
+    for (const track of Object.values(track_states)) {
+      if (!track) continue;
+      track.plugin = this.get_track_plugin(track.item_type);
+      track.control_specs = this.get_control_specs_for_state(track.control_state, track.item_type);
+    }
     return {
-      row: hydrate_track_state(computed_state.row),
-      track_states: {
-        core: hydrate_track_state(computed_state.track_states.core),
-        pro: hydrate_track_state(computed_state.track_states.pro)
-      }
+      row: row && { ...row, control_specs: row.control_specs.map((spec) => ({ ...spec })) },
+      track_states
     };
   }
   get control_specs() {
@@ -26110,20 +27361,20 @@ var PluginListItem = class {
     return this.computed_state.track_states?.[item_type] || null;
   }
   get_control_specs_for_state(control_state, item_type = this.installed_type) {
+    if (item_type === "pro" && this.is_entitled && ["can_install_pro", "core_installed"].includes(control_state) && !get_plugin_requested_version(this.pro_plugin)) {
+      return [{ type: "status", text: "Release unavailable" }];
+    }
     const toggle_value = this.installed_type === item_type && this.is_enabled;
-    const track_version = normalize_release_version(
-      this.get_track_plugin(item_type)?.version
-    );
-    const installed_version = normalize_release_version(this.installed_version);
     const enabled_toggle = {
       type: "toggle",
       item_type,
       value: toggle_value,
       text: "Enabled"
     };
-    const installed_status_text = this.is_loaded ? "Active" : this.is_enabled ? "Enabled" : "Installed";
+    if (control_state === "core_installed" && !this.is_entitled) control_state = "cant_install";
     switch (control_state) {
       case "deferred": {
+        const installed_version = this.installed_version;
         let reload_text = installed_version && installed_version !== "unknown" ? `Reload required to activate v${installed_version}` : "Reload required to activate";
         if (this.pending_disable) reload_text = "Reload required to disable";
         return [
@@ -26131,7 +27382,9 @@ var PluginListItem = class {
           enabled_toggle
         ];
       }
-      case "update_available":
+      case "update_available": {
+        const track_version = normalize_release_version(this.get_track_plugin(item_type)?.version);
+        const installed_status_text = this.is_loaded ? "Active" : this.is_enabled ? "Enabled" : "Installed";
         return [
           { type: "status", text: installed_status_text },
           {
@@ -26142,6 +27395,7 @@ var PluginListItem = class {
           },
           enabled_toggle
         ];
+      }
       case "outdated_env":
         return [
           {
@@ -26173,79 +27427,43 @@ var PluginListItem = class {
           { type: "status", text: "Included in Pro" }
         ];
       case "core_installed":
-        return this.is_entitled ? [
+        return [
           { type: "status", text: "Core installed" },
-          { type: "toggle", item_type, value: false, text: "Install Pro" }
-        ] : [
-          { type: "status", text: "Requires Pro" },
-          { type: "toggle", item_type, value: false, text: "Install Pro", disabled: true }
+          { type: "toggle", action: "install", item_type, value: false, text: "Replace Core with Pro" }
         ];
       case "can_install_core_only":
         return [
-          { type: "toggle", item_type, value: false, text: "Install Core" }
+          { type: "toggle", action: "install", item_type, value: false, text: "Install Core" }
         ];
       case "can_install_pro":
         return [
-          { type: "toggle", item_type, value: false, text: "Install Pro" }
+          { type: "toggle", action: "install", item_type, value: false, text: "Install Pro" }
         ];
       case "cant_install":
         return [
           { type: "status", text: "Requires Pro" },
-          { type: "toggle", item_type, value: false, text: "Install Pro", disabled: true }
+          { type: "toggle", action: "install", item_type, value: false, text: "Install Pro", disabled: true }
         ];
       case "can_install":
       default:
         return [
-          { type: "toggle", item_type, value: false, text: "Install" }
+          { type: "toggle", action: "install", item_type, value: false, text: "Install" }
         ];
     }
   }
   get_track_control_specs(item_type) {
     return this.get_track_state(item_type)?.control_specs || [];
   }
-  get_busy_text(action) {
-    const control_state = this.computed_state.row?.control_state || "";
+  get_busy_text_for_track(item_type, action, control_state = null) {
     switch (action) {
       case "install":
+        control_state ??= (this.has_group_ui ? this.get_track_state(item_type) : this.computed_state.row)?.control_state;
         return ["update_available", "outdated_env"].includes(control_state) ? "Updating\u2026" : "Installing\u2026";
       case "enable":
         return "Enabling\u2026";
       default:
         return "";
     }
-  }
-  get_busy_text_for_track(item_type, action) {
-    const control_state = this.get_track_state(item_type)?.control_state || "";
-    switch (action) {
-      case "install":
-        return ["update_available", "outdated_env"].includes(control_state) ? "Updating\u2026" : "Installing\u2026";
-      case "enable":
-        return "Enabling\u2026";
-      default:
-        return this.get_busy_text(action);
-    }
-  }
-  get install_target_plugin() {
-    const control_state = this.computed_state.row?.control_state || "can_install";
-    if (["update_available", "outdated_env"].includes(control_state)) {
-      return this.installed_plugin;
-    }
-    if (control_state === "can_install_pro" || control_state === "core_installed") {
-      return this.pro_plugin;
-    }
-    if (control_state === "can_install_core_only") {
-      return this.core_plugin;
-    }
-    if (control_state === "can_install") {
-      return this.core_plugin || this.pro_plugin;
-    }
-    return this.installed_plugin || this.core_plugin || this.pro_plugin;
-  }
-  get install_target_item_type() {
-    return get_plugin_item_type(this.install_target_plugin);
-  }
-  get install_target_label() {
-    return get_plugin_label(this.install_target_plugin) || this.label || this.plugin_id || "plugin";
   }
   get_track_plugin(item_type) {
     if (item_type === "core") return this.core_plugin;
@@ -26264,17 +27482,19 @@ var PluginListItem = class {
   get_track_meta_text(item_type) {
     const plugin = this.get_track_plugin(item_type);
     const meta = [];
-    const version4 = normalize_release_version(plugin?.version);
-    const current_version = this.installed_type === item_type ? normalize_release_version(this.loaded_version || this.installed_manifest?.version) : "";
+    const version9 = normalize_release_version(plugin?.version);
+    const installed = this.installed_type === item_type ? this.installed_version : "";
+    const running = installed && normalize_release_version(this.loaded_version);
+    const pending = running && running !== installed;
     const last_updated = normalize_positive_epoch_ms(plugin?.last_updated);
     const one_month_ago = Date.now() - 30 * 24 * 60 * 60 * 1e3;
-    if (version4 && version4 !== "unknown") {
-      const version_difference = current_version ? compare_versions(version4, current_version) : 0;
-      if (current_version && version_difference !== 0) {
-        meta.push(`Current v${current_version}`);
-        meta.push(`${version_difference > 0 ? "Available" : "Store"} v${version4}`);
-      } else {
-        meta.push(`v${version4}`);
+    if (pending) meta.push(`Running v${running}`, `Installed v${installed}`);
+    if (version9 && version9 !== "unknown") {
+      if (installed && version9 !== installed) {
+        if (!pending) meta.push(`Current v${installed}`);
+        meta.push(`${this.should_update ? "Available" : "Store"} v${version9}`);
+      } else if (!pending) {
+        meta.push(`v${version9}`);
       }
     }
     if (last_updated && last_updated >= one_month_ago) {
@@ -26325,182 +27545,144 @@ var PluginListItem = class {
     if (item_type !== "pro") return "";
     return this.subscription_status_text;
   }
-  get_plugin_action_label(plugin) {
-    return get_plugin_label(plugin) || this.install_target_label || this.label || this.plugin_id || "plugin";
-  }
-  mark_install_deferred(plugin, version4 = plugin?.version) {
-    if (!this.env.pending_plugin_installs) {
-      this.env.pending_plugin_installs = {};
+  selection_current(plugin) {
+    let current = is_plugin_selection_current(this.env, this.plugin_id, this.plugin_group, this.selection, this.app);
+    if (current && plugin) {
+      const catalog = this.env._smart_plugins_catalog;
+      const offer = find_matching_plugin_offer(catalog?.result?.catalog, plugin);
+      current = Boolean(offer) && catalog.session === this.session && this.session === get_smart_plugins_session(this.env) && (plugin.item_type !== "pro" || offer.entitled === true === (plugin.entitled === true));
     }
-    this.env.pending_plugin_installs[this.plugin_id] = {
-      item_type: get_plugin_item_type(plugin),
-      version: normalize_release_version(version4)
-    };
-    this.env.plugin_states[this.plugin_id] = "deferred";
-  }
-  mark_disable_deferred() {
-    if (!this.env.pending_plugin_disables) {
-      this.env.pending_plugin_disables = {};
-    }
-    this.env.pending_plugin_disables[this.plugin_id] = true;
-  }
-  clear_pending_disable() {
-    if (!this.env.pending_plugin_disables) return;
-    delete this.env.pending_plugin_disables[this.plugin_id];
-  }
-  async handle_toggle(item_type, should_enable, params = {}) {
-    if (should_enable) {
-      if (this.installed_type === item_type) {
-        return await this.enable(params);
-      }
-      await this.handle_track_action(item_type, "install", params);
-      return this.installed_type === item_type && this.is_enabled;
-    }
-    if (this.installed_type !== item_type) return false;
-    return await this.disable(item_type);
-  }
-  async handle_action(action, params = {}) {
-    switch (action) {
-      case "install":
-        if (should_block_pro_install({
-          item_type: this.install_target_item_type,
-          is_entitled: this.is_entitled
-        })) {
-          emit_store_event(this.env, "pro_plugins:install_blocked", params, {
-            plugin_key: this.plugin_id,
-            recommended_track: "pro",
-            level: "warning",
-            message: `${this.install_target_label} requires an active Pro entitlement.`,
-            event_source: "browse_smart_plugins.list_item.install"
-          });
-          return;
-        }
-        await this.install(params);
-        return;
-      case "enable":
-        await this.enable(params);
-        return;
-      case "restart_obsidian":
-        this.restart_obsidian();
-        return;
-      case "open_settings":
-        this.open_settings();
-        return;
-      case "learn_more":
-        this.open_plugin_url(params);
-        return;
-      case "open_details":
-        this.open_details_url();
-        return;
-      default:
-        return;
-    }
+    if (!current) this.env.events.emit("smart_plugins:store_refresh", { local_only: true });
+    return current;
   }
   async handle_track_action(item_type, action, params = {}) {
-    if (action === "install") {
-      const plugin = this.get_track_plugin(item_type);
-      const track_item_type = get_plugin_item_type(plugin);
-      const track_label = get_plugin_label(plugin) || this.install_target_label || this.label;
-      if (should_block_pro_install({
-        item_type: track_item_type,
-        is_entitled: this.is_entitled
-      })) {
-        emit_store_event(this.env, "pro_plugins:install_blocked", params, {
-          plugin_key: this.plugin_id,
-          recommended_track: "pro",
-          level: "warning",
-          message: `${track_label} requires an active Pro entitlement.`,
-          event_source: "browse_smart_plugins.list_item.install"
-        });
-        return;
-      }
-      await this.install(params, plugin);
-      return;
+    if (params.signal?.aborted) return;
+    switch (action) {
+      case "install":
+        return await this.install(item_type, params);
+      case "enable":
+        return await this.set_enabled(item_type, true);
+      case "disable":
+        return await this.set_enabled(item_type, false);
+      case "restart_obsidian":
+        return this.restart_obsidian();
+      case "open_settings":
+        return this.open_settings(params);
+      case "learn_more":
+        return this.open_track_plugin_url(item_type, params);
+      case "open_details":
+        return this.open_track_details_url(item_type);
     }
-    if (action === "open_details") {
-      this.open_track_details_url(item_type);
-      return;
-    }
-    if (action === "learn_more") {
-      this.open_track_plugin_url(item_type, params);
-      return;
-    }
-    await this.handle_action(action, params);
   }
-  async install(params = {}, plugin = this.install_target_plugin) {
-    if (!plugin) return;
-    if (get_plugin_item_type(plugin) === "core") {
-      if (get_plugin_install_method(plugin) === "github") {
-        await this.install_github_release_plugin(params, plugin);
-        return;
-      }
-      await this.install_core_plugin(plugin);
+  async install(item_type, params) {
+    const plugin = this.get_track_plugin(item_type);
+    if (!plugin || !this.selection_current(plugin)) return;
+    const plugin_label = get_plugin_label(plugin);
+    if (should_block_pro_install({ item_type, is_entitled: this.is_entitled })) {
+      emit_store_event(this.env, "pro_plugins:install_blocked", params, {
+        plugin_key: this.plugin_id,
+        recommended_track: "pro",
+        level: "warning",
+        message: `${plugin_label} requires an active Pro entitlement.`,
+        event_source: "browse_smart_plugins.list_item.install"
+      });
       return;
     }
-    emit_store_event(this.env, "pro_plugin_install_clicked", params, {
+    const was_installed = this.is_installed;
+    const is_pro = item_type === "pro";
+    const prefix = is_pro ? "pro_plugins" : "smart_plugins";
+    const event_source = "browse_smart_plugins.list_item";
+    const pro_event = {
       plugin_key: this.plugin_id,
       recommended_track: "pro",
       event_source: "browse_smart_plugins.list_item.install"
+    };
+    if (is_pro) emit_store_event(this.env, "pro_plugin_install_clicked", params, pro_event);
+    this.env.events.emit(`${prefix}:install_started`, {
+      level: "debug",
+      message: `Installing "${plugin_label}" ...`,
+      event_source
     });
-    await this.install_plugin(params, plugin);
-  }
-  async enable(params = {}) {
+    const requested_version = get_plugin_requested_version(plugin);
+    let result;
     try {
-      const loaded_plugin = this.app.plugins.plugins[this.plugin_id];
-      if (this.pending_disable && loaded_plugin) {
-        this.app.plugins.enabledPlugins.add(this.plugin_id);
-        this.app.plugins.requestSaveConfig();
-      } else {
-        await enable_plugin(this.app, this.plugin_id);
+      if (params.signal?.aborted || !this.selection_current(plugin)) return;
+      result = await run_action_entry(this.env, "env_install_smart_plugin", {
+        plugin_id: this.plugin_id,
+        item_type,
+        ...is_pro || requested_version ? { requested_version } : { resolve_missing_tag: true, signal: params.signal }
+      }, { event_source });
+    } catch (error) {
+      if (error.code !== "smart_plugins_stale_offer" && error !== params.signal?.reason) {
+        this.env.events.emit(`${prefix}:install_failed`, {
+          level: "error",
+          message: `Install failed: ${error.message}`,
+          event_source
+        });
       }
-      this.clear_pending_disable();
-      this.env?.events?.emit?.("pro_plugins:enabled", {
-        level: "debug",
-        message: `${this.label} enabled.`,
-        event_source: "browse_smart_plugins.list_item"
+      if (this.env.smart_plugins_recovery_required) {
+        this.env.events.emit("smart_plugins:store_refresh", { local_only: true, event_source });
+      } else {
+        this.selection_current(plugin);
+      }
+      return;
+    }
+    if (result.changed) {
+      const notify_reload = was_installed && result.reload_required;
+      if (!was_installed && plugin.install_method === "obsidian" && result.enabled && !result.warning) {
+        this.env.events.emit("pro_plugins:enabled", {
+          level: "debug",
+          message: `${this.label} enabled.`,
+          event_source
+        });
+      }
+      this.env.events.emit(`${prefix}:install_completed`, {
+        level: result.warning ? "warning" : notify_reload ? "attention" : "debug",
+        message: result.warning || (result.reload_required ? `${plugin_label} installed. Reload Obsidian to finish the change.` : `${plugin_label} installed successfully.`),
+        ...notify_reload && { btn_text: "Reload Obsidian", btn_callback: "app:reload" },
+        event_source
       });
-      this.env?.events?.emit?.("smart_plugins:store_refresh", {
-        event_source: "browse_smart_plugins.list_item.enable"
-      });
-      return true;
-    } catch (err) {
-      console.error("[smart-plugins:list] Enable error:", err);
-      this.env?.events?.emit?.("pro_plugins:enable_failed", {
-        level: "error",
-        message: `Enable failed: ${err.message}`,
-        details: err?.stack || "",
-        event_source: "browse_smart_plugins.list_item"
-      });
-      return false;
+      if (is_pro) emit_store_event(this.env, "pro_plugin_installed", params, pro_event);
+    }
+    this.env.events.emit("smart_plugins:store_refresh", { local_only: true, event_source });
+    if (result.changed && (is_pro || plugin.install_method === "github") && typeof params.on_installed === "function") {
+      try {
+        await params.on_installed();
+      } catch (error) {
+        console.warn("[smart-plugins:list] Post-install callback failed", error);
+      }
     }
   }
-  async disable(item_type = this.installed_type) {
-    const plugin = this.get_track_plugin(item_type) || this.installed_plugin;
-    const plugin_label = this.get_plugin_action_label(plugin);
+  async set_enabled(item_type, enabled) {
+    if (!this.selection_current()) return false;
+    const event_source = "browse_smart_plugins.list_item." + (enabled ? "enable" : "disable");
+    const plugin_label = get_plugin_label(this.get_track_plugin(item_type));
+    let result;
     try {
-      await disable_plugin(this.app, this.plugin_id);
-      this.mark_disable_deferred();
-      this.env?.events?.emit?.("smart_plugins:disable_completed", {
-        level: "attention",
-        message: `${plugin_label} will be disabled after reloading Obsidian.`,
-        btn_text: "Reload Obsidian",
-        btn_callback: "app:reload",
-        event_source: "browse_smart_plugins.list_item.disable"
-      });
-      this.env?.events?.emit?.("smart_plugins:store_refresh", {
-        event_source: "browse_smart_plugins.list_item.disable"
-      });
-      return true;
-    } catch (err) {
-      console.error("[smart-plugins:list] Disable error:", err);
-      this.env?.events?.emit?.("smart_plugins:disable_failed", {
+      result = await run_action_entry(this.env, "env_set_smart_plugin_enabled", {
+        plugin_id: this.plugin_id,
+        item_type,
+        enabled
+      }, { event_source });
+    } catch (error) {
+      this.env.events.emit(enabled ? "pro_plugins:enable_failed" : "smart_plugins:disable_failed", {
         level: "error",
-        message: `Disable failed: ${err.message}`,
-        details: err?.stack || "",
-        event_source: "browse_smart_plugins.list_item.disable"
+        message: `${enabled ? "Enable" : "Disable"} failed: ${error.message}`,
+        event_source
       });
+      this.env.events.emit("smart_plugins:store_refresh", { local_only: true, event_source });
       return false;
     }
+    if (result.changed) {
+      this.env.events.emit(enabled ? "pro_plugins:enabled" : "smart_plugins:disable_completed", {
+        level: result.warning ? "warning" : enabled ? "debug" : "attention",
+        message: result.warning || (enabled ? `${this.label} enabled.` : `${plugin_label} will be disabled after reloading Obsidian.`),
+        ...!enabled && { btn_text: "Reload Obsidian", btn_callback: "app:reload" },
+        event_source
+      });
+    }
+    this.env.events.emit("smart_plugins:store_refresh", { local_only: true, event_source });
+    return result.enabled === enabled;
   }
   restart_obsidian() {
     if (typeof this.app?.commands?.executeCommandById === "function") {
@@ -26509,28 +27691,15 @@ var PluginListItem = class {
     }
     window.location.reload();
   }
-  open_settings() {
-    this.app.setting.open();
-    this.app.setting.openTabById(this.plugin_id);
-  }
-  open_details_url() {
-    const details_url = this.details_url || PRO_PLUGINS_URL;
-    window.open(with_utm_source(details_url, "plugin-store"), "_external");
+  async open_settings(params = {}) {
+    const settings = this.app.setting;
+    if (settings.containerEl?.isConnected || params.context_id) params.close_store?.();
+    await settings.open();
+    await settings.openTabById(this.plugin_id);
   }
   open_track_details_url(item_type) {
     const details_url = this.get_track_details_url(item_type) || PRO_PLUGINS_URL;
     window.open(with_utm_source(details_url, "plugin-store"), "_external");
-  }
-  open_plugin_url(params = {}) {
-    if (this.has_pro_plugin && !this.is_entitled) {
-      emit_store_event(this.env, "pro_trial_cta_clicked", params, {
-        plugin_key: this.plugin_id,
-        recommended_track: "pro",
-        event_source: "browse_smart_plugins.list_item.learn_more"
-      });
-    }
-    const url = this.canonical_url || PRO_PLUGINS_URL;
-    window.open(with_utm_source(url, "plugin-store"), "_external");
   }
   open_track_plugin_url(item_type, params = {}) {
     if (item_type === "pro" && this.has_pro_plugin && !this.is_entitled) {
@@ -26553,221 +27722,7 @@ var PluginListItem = class {
     }
     window.open(with_utm_source(url, "plugin-store-menu"), "_external");
   }
-  async install_core_plugin(plugin) {
-    const was_installed = this.is_installed;
-    const plugin_label = this.get_plugin_action_label(plugin);
-    const install_enable_behavior = get_install_enable_behavior({
-      was_installed
-    });
-    try {
-      this.env?.events?.emit?.("smart_plugins:install_started", {
-        level: "debug",
-        message: `Installing "${plugin_label}" ...`,
-        event_source: "browse_smart_plugins.list_item"
-      });
-      const { json: release } = await this.get_latest_github_release(plugin);
-      const version4 = release?.tag_name;
-      await this.app.plugins.installPlugin(get_plugin_repo(plugin), version4, {
-        id: this.plugin_id,
-        name: plugin_label
-      });
-      if (install_enable_behavior.should_enable_after_install) {
-        await this.enable();
-      }
-      this.env?.events?.emit?.("smart_plugins:install_completed", {
-        level: "debug",
-        message: `${plugin_label} installed successfully.`,
-        event_source: "browse_smart_plugins.list_item"
-      });
-      this.env?.events?.emit?.("smart_plugins:store_refresh", {
-        event_source: "browse_smart_plugins.list_item.core_install"
-      });
-    } catch (err) {
-      console.error("[smart-plugins:list] Core install error:", err);
-      this.env?.events?.emit?.("smart_plugins:install_failed", {
-        level: "error",
-        message: `Install failed: ${err.message}`,
-        details: err?.stack || "",
-        event_source: "browse_smart_plugins.list_item"
-      });
-    }
-  }
-  async download_plugin_files(plugin) {
-    if (!this.auth_token) {
-      throw new Error("Login required to install this plugin.");
-    }
-    const version4 = String(plugin?.version || "").trim() || null;
-    const repo = get_plugin_repo(plugin);
-    const files = [];
-    for (const file_name of install_file_names) {
-      const response = await fetch_plugin_file(repo, this.auth_token, {
-        file: file_name,
-        version: version4
-      });
-      files.push(build_plugin_file_record(file_name, response));
-    }
-    return files;
-  }
-  async install_plugin(params = {}, plugin) {
-    const was_installed = this.is_installed;
-    const was_enabled = this.is_enabled;
-    const should_defer_activation = was_installed && was_enabled;
-    const plugin_label = this.get_plugin_action_label(plugin);
-    const install_enable_behavior = get_install_enable_behavior({
-      was_installed
-    });
-    try {
-      this.env?.events?.emit?.("pro_plugins:install_started", {
-        level: "debug",
-        message: `Installing "${plugin_label}" ...`,
-        event_source: "browse_smart_plugins.list_item"
-      });
-      const files = await this.download_plugin_files(plugin);
-      const folder_name = String(this.plugin_id || "").trim();
-      if (!folder_name) {
-        throw new Error(`Missing plugin id for "${plugin_label}".`);
-      }
-      const base_folder = `${this.app.vault.configDir}/plugins/${folder_name}`;
-      await write_files_with_adapter(this.app.vault.adapter, base_folder, files);
-      if (should_defer_activation) {
-        this.mark_install_deferred(plugin);
-      } else {
-        await this.app.plugins.loadManifests();
-      }
-      if (install_enable_behavior.should_enable_after_install) {
-        await enable_plugin(this.app, this.plugin_id);
-      }
-      this.env?.events?.emit?.("pro_plugins:install_completed", {
-        level: should_defer_activation ? "attention" : "debug",
-        message: should_defer_activation ? `${plugin_label} updated. Reload Obsidian to activate the new version.` : `${plugin_label} installed successfully.`,
-        ...should_defer_activation ? {
-          btn_text: "Reload Obsidian",
-          btn_callback: "app:reload"
-        } : {},
-        event_source: "browse_smart_plugins.list_item"
-      });
-      emit_store_event(this.env, "pro_plugin_installed", params, {
-        plugin_key: this.plugin_id,
-        recommended_track: "pro",
-        event_source: "browse_smart_plugins.list_item.install"
-      });
-      this.env?.events?.emit?.("smart_plugins:store_refresh", {
-        event_source: "browse_smart_plugins.list_item.install"
-      });
-      if (typeof params.on_installed === "function") {
-        await params.on_installed();
-      }
-    } catch (err) {
-      console.error("[smart-plugins:list] Install error:", err);
-      this.env?.events?.emit?.("pro_plugins:install_failed", {
-        level: "error",
-        message: `Install failed: ${err.message}`,
-        details: err?.stack || "",
-        event_source: "browse_smart_plugins.list_item"
-      });
-    }
-  }
-  async install_github_release_plugin(params = {}, plugin) {
-    const app2 = params.app || this.app;
-    const env = params.env || null;
-    const repo = get_plugin_repo(plugin);
-    const was_installed = this.is_installed;
-    const was_enabled = this.is_enabled;
-    const should_defer_activation = was_installed && was_enabled;
-    const plugin_label = this.get_plugin_action_label(plugin);
-    const install_enable_behavior = get_install_enable_behavior({
-      was_installed
-    });
-    if (!repo) {
-      throw new Error(`Missing GitHub repo for "${plugin_label}".`);
-    }
-    if (!this.plugin_id) {
-      throw new Error(`Missing plugin id for "${plugin_label}".`);
-    }
-    try {
-      env?.events?.emit?.("smart_plugins:install_started", {
-        level: "debug",
-        message: `Installing "${plugin_label}" ...`,
-        event_source: "browse_smart_plugins.list_item"
-      });
-      const { json: release } = await this.get_latest_github_release(plugin);
-      const assets = release?.assets || [];
-      const main_asset = assets.find((asset) => asset.name === "main.js");
-      const manifest_asset = assets.find((asset) => asset.name === "manifest.json");
-      const styles_asset = assets.find((asset) => asset.name === "styles.css");
-      if (!main_asset || !manifest_asset || !styles_asset) {
-        throw new Error("Failed to find necessary assets in the latest GitHub release.");
-      }
-      const plugin_folder = `${app2.vault.configDir}/plugins/${this.plugin_id}`;
-      if (!await app2.vault.adapter.exists(plugin_folder)) {
-        await app2.vault.adapter.mkdir(plugin_folder);
-      }
-      await Promise.all([
-        this.download_and_write_release_asset(app2, main_asset.browser_download_url, `${plugin_folder}/main.js`),
-        this.download_and_write_release_asset(app2, manifest_asset.browser_download_url, `${plugin_folder}/manifest.json`),
-        this.download_and_write_release_asset(app2, styles_asset.browser_download_url, `${plugin_folder}/styles.css`)
-      ]);
-      if (should_defer_activation) {
-        this.mark_install_deferred(plugin, release?.tag_name);
-      } else {
-        await app2.plugins.loadManifests();
-      }
-      if (install_enable_behavior.should_enable_after_install) {
-        await enable_plugin(app2, this.plugin_id);
-      }
-      env?.events?.emit?.("smart_plugins:install_completed", {
-        level: should_defer_activation ? "attention" : "debug",
-        message: should_defer_activation ? `${plugin_label} updated. Reload Obsidian to activate the new version.` : `${plugin_label} installed successfully.`,
-        ...should_defer_activation ? {
-          btn_text: "Reload Obsidian",
-          btn_callback: "app:reload"
-        } : {},
-        event_source: "browse_smart_plugins.list_item.install_github_release_plugin"
-      });
-      env?.events?.emit?.("smart_plugins:store_refresh", {
-        event_source: "browse_smart_plugins.list_item.install_github_release_plugin"
-      });
-      if (typeof params.on_installed === "function") {
-        await params.on_installed();
-      }
-    } catch (err) {
-      console.error("[smart-plugins:list] GitHub install error:", err);
-      env?.events?.emit?.("smart_plugins:install_failed", {
-        level: "error",
-        message: `Install failed: ${err.message}`,
-        details: err?.stack || "",
-        event_source: "browse_smart_plugins.list_item.install_github_release_plugin"
-      });
-    }
-  }
-  async get_latest_github_release(plugin) {
-    const repo = get_plugin_repo(plugin) || get_plugin_repo(this.install_target_plugin);
-    return await (0, import_obsidian27.requestUrl)({
-      url: `https://api.github.com/repos/${repo}/releases/latest`,
-      method: "GET",
-      headers: {
-        "Content-Type": "application/json"
-      },
-      contentType: "application/json"
-    });
-  }
-  async download_and_write_release_asset(app2, download_url, output_path) {
-    const resp = await (0, import_obsidian27.requestUrl)({
-      url: download_url,
-      method: "GET"
-    });
-    await app2.vault.adapter.write(output_path, resp.text);
-  }
 };
-function get_plugin_group_key(plugin) {
-  return plugin?.plugin_id || `${get_plugin_item_type(plugin)}:${get_plugin_name(plugin)}`;
-}
-function get_plugin_item_type(plugin = {}) {
-  return String(plugin?.item_type || "").trim();
-}
-function get_plugin_repo(plugin = {}) {
-  return String(plugin?.item_repo || plugin?.repo || "").trim();
-}
 function get_plugin_name(plugin = {}) {
   return String(plugin?.item_name || plugin?.name || plugin?.plugin_id || "").trim();
 }
@@ -26795,16 +27750,16 @@ function get_plugin_details_url(plugin = {}) {
     plugin?.details_url || plugin?.docs_url || plugin?.info_url || plugin?.url || ""
   ).trim();
 }
-function build_plugin_release_page_url(plugin = {}, version4 = "") {
-  const main_url = String(plugin?.main_url || plugin?.url || "").trim();
-  const version_slug = get_release_page_slug(version4);
+function build_plugin_release_page_url(plugin = {}, version9 = "") {
+  const main_url = get_plugin_main_url(plugin);
+  const version_slug = get_release_page_slug(version9);
   if (!main_url || !version_slug) return "";
   const base_url = main_url.split("#")[0].split("?")[0].replace(/\/+$/, "");
   if (!base_url) return "";
   return `${base_url}/releases/${version_slug}/`;
 }
-function get_release_page_slug(version4 = "") {
-  const version_pcs = normalize_release_version(version4).split(".");
+function get_release_page_slug(version9 = "") {
+  const version_pcs = normalize_release_version(version9).split(".");
   const major = String(version_pcs[0] || "").trim();
   const minor = String(version_pcs[1] || "").trim();
   if (!major || !minor) return "";
@@ -26814,27 +27769,11 @@ function build_getting_started_url(url = "") {
   const base_url = String(url || "").split("#")[0].split("?")[0].replace(/\/+$/, "");
   return base_url ? `${base_url}/getting-started/` : "";
 }
-function get_plugin_install_method(plugin = {}) {
-  return String(plugin?.install_method || "server").trim() || "server";
-}
 function get_plugin_tags(plugin = {}) {
   return Array.isArray(plugin?.tags) ? plugin.tags.map((tag) => String(tag || "").trim().toLowerCase()).filter(Boolean) : [];
 }
 function format_plugin_name(name = "") {
   return String(name || "").replace(/\bSmart\s+/g, "").replace(/\bPro\b/g, "").replace(/\s{2,}/g, " ").trim();
-}
-function partition_plugin_items(plugin_items = []) {
-  return plugin_items.reduce((acc, item) => {
-    if (item.is_experimental) {
-      acc.experimental_items.push(item);
-    } else {
-      acc.official_items.push(item);
-    }
-    return acc;
-  }, {
-    official_items: [],
-    experimental_items: []
-  });
 }
 function with_utm_source(url, source) {
   if (!url) return PRO_PLUGINS_URL;
@@ -26856,110 +27795,108 @@ ${safe_server_message}`;
 }
 
 // node_modules/obsidian-smart-env/src/components/smart-plugins/list_item.js
-var import_obsidian28 = require("obsidian");
-function build_html18(item, params = {}) {
-  if (item.has_group_ui) {
-    return build_group_html(item, params);
-  }
-  const row_state = item.computed_state.row;
-  return build_row_html(item, {
-    item_type: item.display_item_type,
-    name: item.formatted_name,
-    icon_name: item.get_track_icon_name(item.display_item_type),
-    meta_text: item.get_track_meta_text(item.display_item_type),
-    subscription_status_text: item.subscription_status_text,
-    control_state: row_state?.control_state || "can_install"
-  });
-}
-function build_group_html(item, params = {}) {
-  const core_state = item.get_track_state("core");
-  const pro_state = item.get_track_state("pro");
-  return `<div class="setting-group smart-plugins-item-group smart-plugins-item-group-combined" data-group-size="2">
-    <div class="setting-items">
-      ${build_row_html(item, {
-    item_type: "core",
-    track_item_type: "core",
-    name: item.get_track_name("core"),
-    icon_name: item.get_track_icon_name("core"),
-    meta_text: item.get_track_meta_text("core"),
-    subscription_status_text: "",
-    control_state: core_state?.control_state || "cant_install"
-  })}
-      ${build_row_html(item, {
-    item_type: "pro",
-    track_item_type: "pro",
-    name: item.get_track_name("pro"),
-    icon_name: item.get_track_icon_name("pro"),
-    meta_text: item.get_track_meta_text("pro"),
-    subscription_status_text: item.get_track_subscription_status_text("pro"),
-    control_state: pro_state?.control_state || "cant_install"
-  })}
-    </div>
-  </div>`;
-}
-function build_row_html(item, row = {}) {
-  const item_type = row.item_type || item.display_item_type;
-  const control_state = row.control_state || item.computed_state.row?.control_state || "can_install";
-  const icon_html = row.icon_name ? `<span class="smart-plugins-item-icon" data-icon-name="${row.icon_name}" aria-hidden="true"></span>` : "";
-  const meta_html = row.meta_text ? `<div class="smart-plugins-item-meta">${row.meta_text}</div>` : "";
-  const subscription_state_html = row.subscription_status_text ? `<div class="smart-plugins-item-subscription-state">${row.subscription_status_text}</div>` : "";
-  const track_item_type_attr = row.track_item_type ? ` data-track-item-type="${row.track_item_type}"` : "";
-  const title_class = item_type === "core" ? "smart-badge core-badge" : "";
-  const pro_badge_label = `Learn about ${row.name || item.formatted_name || "this plugin"} Pro`;
-  const pro_badge_html = item_type === "pro" ? `<button type="button" class="smart-plugin-track-badge smart-plugin-pro-badge" data-smart-plugins-pro-badge data-source="${get_pro_badge_source(item)}" aria-label="${pro_badge_label}" title="${pro_badge_label}">Pro</button>` : "";
-  return `<div class="setting-item pro-plugins-list-item" data-item-type="${item_type}" data-item-state="${control_state}" data-row-control-state="${control_state}"${track_item_type_attr}>
+var import_obsidian29 = require("obsidian");
+function build_html18(item, params = {}, state = item.computed_state) {
+  const { row, track_states } = state;
+  const { item_type, control_state } = row;
+  const name = item.get_track_name(item_type);
+  const title_label = escape_html(name + (item_type === "pro" ? " Pro" : " Core") + " details");
+  const icon_name = item.get_track_icon_name(item_type) || item.get_track_icon_name("core");
+  const pro = item.pro_companion || item;
+  const pro_state = item.pro_companion?.computed_state.row || track_states.pro;
+  const editions = [
+    build_edition_html(item, track_states.core),
+    build_edition_html(pro, pro_state)
+  ].join("");
+  const subscription = pro.subscription_status_text;
+  const icon = icon_name ? `<span class="smart-plugins-item-icon" data-icon-name="${escape_html(icon_name)}" aria-hidden="true"></span>` : "";
+  const benefit = params.pro_benefit ? `<button type="button" class="smart-plugins-benefit" data-smart-plugins-pro-badge data-source="${escape_html(get_pro_badge_source(pro))}">${escape_html(params.pro_benefit)}<span data-icon-name="arrow-up-right" aria-hidden="true"></span></button>` : "";
+  const html = `<div class="setting-item pro-plugins-list-item" data-item-type="${item_type}" data-item-state="${control_state}" data-row-control-state="${control_state}">
     <div class="setting-item-info">
-      <div class="setting-item-name ${title_class}">
-        ${icon_html}<span class="smart-plugins-item-title">${row.name || ""}</span>${pro_badge_html}
+      <div class="setting-item-name">
+        <button type="button" class="smart-plugins-item-title" aria-expanded="false" aria-label="${title_label}">${icon}${escape_html(name)}</button>
+        <span class="smart-plugins-editions">${editions}</span>
       </div>
-      ${meta_html}
       <div class="setting-item-description smart-plugins-item-description markdown-rendered"></div>
-      ${subscription_state_html}
+      ${subscription ? `<div class="smart-plugins-item-subscription-state">${escape_html(subscription)}</div>` : ""}
+      ${benefit}
     </div>
     <div class="setting-item-control"></div>
+    <div class="smart-plugins-details" hidden></div>
   </div>`;
+  if (!item.has_group_ui) return html;
+  return `<div class="setting-group smart-plugins-item-group smart-plugins-item-group-combined">
+    <div class="setting-items">${html}</div>
+  </div>`;
+}
+function build_edition_html(item, track) {
+  if (!track) return "";
+  const { item_type, is_installed_here, control_state, plugin } = track;
+  const is_pro = item_type === "pro";
+  const included = control_state === "included_in_pro";
+  const locked = is_pro && !is_installed_here && !item.is_entitled;
+  const version9 = normalize_release_version(is_installed_here ? item.installed_version : included ? "" : plugin?.version);
+  const label = is_pro ? "Pro" : "Core";
+  const version_text = version9 && version9 !== "unknown" ? "v" + version9 : "";
+  const badge = `<span class="smart-plugin-track-badge smart-plugin-${item_type}-badge">${label}</span>`;
+  const meta = version_text ? `<span class="smart-plugins-item-meta">${escape_html(version_text)}</span>` : "";
+  if (locked) {
+    const hint2 = escape_html([item.get_track_name(item_type), "Pro", version_text, "is locked. View Pro features."].filter(Boolean).join(" "));
+    return `<button type="button" class="smart-plugins-edition smart-plugins-locked" data-smart-plugins-pro-badge data-source="${escape_html(get_pro_badge_source(item))}" aria-label="${hint2}" title="${hint2}">${badge}${meta}<span data-icon-name="lock" aria-hidden="true"></span></button>`;
+  }
+  const marker = is_installed_here ? '<span class="smart-plugins-installed"><span data-icon-name="check" aria-hidden="true"></span>Installed</span>' : included ? '<span class="smart-plugins-included">Included</span>' : "";
+  const running = is_installed_here && normalize_release_version(item.loaded_version);
+  const pending = running && running !== "unknown" && running !== version9 ? `<span class="smart-plugins-running">Running v${escape_html(running)}</span>` : "";
+  const hint = included ? "Included with Pro" : item.get_track_meta_text(item_type);
+  return `<span class="smart-plugins-edition" title="${escape_html(hint)}">${badge}${meta}${marker}${pending}</span>`;
 }
 function get_pro_badge_source(item) {
   const plugin_id = String(item?.plugin_id || "").trim();
   return plugin_id ? `plugin-store-${plugin_id}` : "plugin-store-listing";
 }
 async function render20(item, params = {}) {
-  const html = build_html18(item, params);
+  const state = item.computed_state;
+  const html = build_html18(item, params, state);
   const frag = this.create_doc_fragment(html);
   const container = frag.firstElementChild;
-  await post_process18.call(this, item, container, params);
+  post_process18.call(this, item, container, params, state);
   return container;
 }
-async function post_process18(item, container, params = {}) {
-  const rows = item.has_group_ui ? Array.from(container.querySelectorAll(".pro-plugins-list-item[data-track-item-type]")) : [container];
-  for (const row of rows) {
-    const track_item_type = row.getAttribute("data-track-item-type") || "";
-    const item_type = track_item_type || row.getAttribute("data-item-type") || item.display_item_type;
-    const icon_el = row.querySelector(".smart-plugins-item-icon");
-    const icon_name = icon_el?.getAttribute("data-icon-name") || "";
-    if (icon_el && icon_name) {
-      (0, import_obsidian28.setIcon)(icon_el, icon_name);
+function post_process18(item, container, params = {}, state = item.computed_state) {
+  const row = item.has_group_ui ? container.querySelector(".pro-plugins-list-item") : container;
+  const { item_type } = state.row;
+  for (const icon of row.querySelectorAll("[data-icon-name]")) {
+    (0, import_obsidian29.setIcon)(icon, icon.getAttribute("data-icon-name"));
+  }
+  const title = row.querySelector(".smart-plugins-item-title");
+  const details = row.querySelector(".smart-plugins-details");
+  title.addEventListener("click", () => {
+    details.hidden = !details.hidden;
+    title.setAttribute("aria-expanded", String(!details.hidden));
+    if (details.hidden || details.hasChildNodes()) return;
+    const other_type = item_type === "core" ? "pro" : "core";
+    const other = item.pro_companion || item;
+    for (const [entry, type] of [[item, item_type], [other, other_type]]) {
+      if (!entry.get_track_plugin(type)) continue;
+      const label = type === "pro" ? "Pro" : "Core";
+      const meta = type === "core" && state.track_states.core?.control_state === "included_in_pro" ? "Included with Pro" : entry.get_track_meta_text(type);
+      details.createDiv({ cls: "smart-plugins-detail-meta", text: [label, meta].filter(Boolean).join(" \xB7 ") });
+      if (type !== item_type) {
+        render_description.call(
+          this,
+          entry,
+          details.createDiv({ cls: "markdown-rendered" }),
+          entry.get_track_description(type),
+          params
+        );
+      }
     }
-    const description_container = row.querySelector(".setting-item-description");
-    await render_description.call(this, item, description_container, get_row_description(item, track_item_type), params);
-    const control_container = row.querySelector(".setting-item-control");
-    if (!control_container) continue;
-    const controls = await render_controls.call(this, item, {
-      ...params,
-      item_type,
-      track_item_type
-    });
-    this.empty(control_container);
-    if (controls) control_container.appendChild(controls);
-  }
+  });
+  const controls = row.querySelector(".setting-item-control");
+  controls.appendChild(render_controls.call(this, item, { ...params, item_type }, state));
+  const description3 = row.querySelector(".smart-plugins-item-description");
+  render_description.call(this, item, description3, item.get_track_description(item_type), params);
   return container;
-}
-function get_row_description(item, track_item_type = "") {
-  const safe_track_item_type = String(track_item_type || "").trim();
-  if (safe_track_item_type) {
-    return item.get_track_description(safe_track_item_type);
-  }
-  return item.formatted_description;
 }
 async function render_description(item, container, markdown = "", params = {}) {
   if (!container) return;
@@ -26968,7 +27905,13 @@ async function render_description(item, container, markdown = "", params = {}) {
   if (!safe_markdown) return;
   const app2 = params.app || item.app || item.env?.obsidian_app || window.app;
   const component = item.env?.main || item.env?.plugin || null;
-  await import_obsidian28.MarkdownRenderer.render(app2, safe_markdown, container, "", component);
+  try {
+    await import_obsidian29.MarkdownRenderer.render(app2, safe_markdown, container, "", component);
+  } catch (error) {
+    container.textContent = safe_markdown;
+    console.error("[smart-plugins:list] Could not format description:", error);
+    return;
+  }
   container.querySelectorAll("a").forEach((a) => {
     a.setAttribute("target", "_external");
     try {
@@ -26981,34 +27924,54 @@ async function render_description(item, container, markdown = "", params = {}) {
     }
   });
 }
-function build_controls_html(item, params = {}) {
-  const item_type = String(params.item_type || params.track_item_type || item.display_item_type).trim();
-  const control_specs = params.track_item_type ? item.get_track_control_specs(params.track_item_type) : item.control_specs;
-  const link_items = item.get_track_link_items(item_type);
+function build_controls_html(item, item_type, control_specs, link_items) {
   const track_name = item.get_track_name(item_type);
-  const menu_label = `Open ${track_name || "plugin"} links`;
+  const menu_label = escape_html(`Open ${track_name || "plugin"} links`);
   const menu_button_html = link_items.length ? `<button class="smart-plugins-menu-button" aria-label="${menu_label}" title="${menu_label}"></button>` : "";
   return `<div class="smart-plugins-list-item-controls">${control_specs.map(build_control_html).join("")}${menu_button_html}</div>`;
 }
-async function render_controls(item, params = {}) {
-  const html = build_controls_html(item, params);
+function render_controls(item, params, state) {
+  const { row: row_state, track_states } = state;
+  const { item_type } = params;
+  const link_items = item.get_track_link_items(item_type);
+  const other_type = item_type === "core" ? "pro" : "core";
+  const other = item.pro_companion || item;
+  if (other.get_track_plugin(other_type)) {
+    for (const link of other.get_track_link_items(other_type)) {
+      if (link_items.some((entry) => entry.url === link.url)) continue;
+      const label = other_type === "pro" ? "Pro" : "Core";
+      link_items.push({ ...link, title: label + " \xB7 " + link.title, item: other, item_type: other_type });
+    }
+  }
+  const locked = item_type === "pro" && !row_state.is_installed_here && !item.is_entitled;
+  const specs = locked ? [] : [...row_state.control_specs];
+  if (row_state.control_state === "update_available" && item.is_loaded && !item.is_deferred) {
+    specs.splice(-1, 0, { type: "button", action: "open_settings" });
+  }
+  if (item_type === "core" && item.is_entitled && track_states.pro?.control_state === "core_installed") {
+    const pro_specs = track_states.pro.control_specs;
+    const replace = pro_specs.find((spec) => spec.action === "install");
+    if (replace) specs.unshift(replace);
+    else specs.unshift(...pro_specs);
+  }
+  const html = build_controls_html(item, item_type, specs, link_items);
   const frag = this.create_doc_fragment(html);
   const container = frag.firstElementChild;
-  post_process_controls.call(this, item, container, params);
+  post_process_controls.call(this, item, container, params, link_items, row_state?.control_state);
   return container;
 }
-async function post_process_controls(item, container, params = {}) {
-  const item_type = String(params.item_type || params.track_item_type || item.display_item_type).trim();
-  const link_items = item.get_track_link_items(item_type);
+function post_process_controls(item, container, params, link_items, control_state) {
+  const { item_type } = params;
   const menu_button = container.querySelector(".smart-plugins-menu-button");
   if (menu_button) {
-    (0, import_obsidian28.setIcon)(menu_button, "menu");
+    (0, import_obsidian29.setIcon)(menu_button, "menu");
     menu_button.addEventListener("click", (event) => {
-      const menu = new import_obsidian28.Menu(item.app);
+      const menu = new import_obsidian29.Menu(item.app);
       link_items.forEach((link_item) => {
         menu.addItem((menu_item) => {
           menu_item.setTitle(link_item.title).setIcon(link_item.icon).onClick(() => {
-            item.open_track_link_url(item_type, link_item.url, params);
+            const entry = link_item.item || item;
+            entry.open_track_link_url(link_item.item_type || item_type, link_item.url, params);
           });
         });
       });
@@ -27020,57 +27983,82 @@ async function post_process_controls(item, container, params = {}) {
     const toggle_host = toggle_control.querySelector(".smart-plugins-toggle-host");
     if (!toggle_host) continue;
     const toggle_item_type = toggle_control.getAttribute("data-item-type") || item_type;
+    const action = toggle_control.getAttribute("data-action");
     const toggle_value = toggle_control.getAttribute("data-value") === "true";
     const toggle_disabled = toggle_control.getAttribute("data-disabled") === "true";
     const toggle_label = toggle_control.getAttribute("data-label") || "Enable plugin";
-    const toggle = new import_obsidian28.ToggleComponent(toggle_host).setValue(toggle_value).setDisabled(toggle_disabled);
-    toggle.toggleEl?.setAttribute?.("aria-label", toggle_label);
-    toggle.setTooltip?.(toggle_label);
+    const toggle = new import_obsidian29.ToggleComponent(toggle_host).setValue(toggle_value).setDisabled(toggle_disabled);
+    const name = item.get_track_name(toggle_item_type);
+    const accessible_name = name + (toggle_item_type === "pro" ? " Pro" : " Core");
+    const input = toggle.toggleEl?.querySelector?.("input") || toggle.toggleEl;
+    input?.setAttribute?.("aria-label", accessible_name);
+    toggle.setTooltip?.(accessible_name);
     toggle.onChange(async (next_value) => {
+      if (!next_value && action === "install") return;
+      const label = toggle_control.querySelector(".smart-plugins-toggle-label");
+      const busy_text = next_value ? item.get_busy_text_for_track(toggle_item_type, action, control_state) : "Disabling...";
       toggle.setDisabled(true);
-      await item.handle_toggle(toggle_item_type, next_value, params);
-      toggle.setValue(item.installed_type === toggle_item_type && item.is_enabled);
-      toggle.setDisabled(toggle_disabled);
+      toggle_control.setAttribute("aria-busy", "true");
+      if (label) label.textContent = busy_text;
+      try {
+        const change = item.app.plugins._smart_plugin_change;
+        if (change) {
+          toggle.setValue(toggle_value);
+          if (label) label.textContent = "Another change is in progress...";
+          await change;
+          return;
+        }
+        await item.handle_track_action(toggle_item_type, next_value ? action : "disable", params);
+      } finally {
+        toggle_control.setAttribute("aria-busy", "false");
+        if (label) label.textContent = toggle_label;
+        toggle.setValue(item.installed_type === toggle_item_type && item.is_enabled);
+        toggle.setDisabled(toggle_disabled);
+      }
     });
   }
   const buttons = container.querySelectorAll("button[data-action]");
   for (const button of buttons) {
+    if (button.getAttribute("data-action") === "open_settings") {
+      const label = item.get_track_name(item_type) + (item_type === "pro" ? " Pro" : " Core") + " settings";
+      button.setAttribute("aria-label", label);
+      button.setAttribute("title", label);
+      (0, import_obsidian29.setIcon)(button, "settings");
+    }
     button.addEventListener("click", async () => {
       const action = button.getAttribute("data-action");
       if (!action) return;
-      const busy_text = params.track_item_type ? item.get_busy_text_for_track(params.track_item_type, action) : item.get_busy_text(action);
-      if (busy_text) {
-        await run_busy_action(button, async () => {
-          if (params.track_item_type) {
-            await item.handle_track_action(params.track_item_type, action, params);
-            return;
-          }
-          await item.handle_action(action, params);
-        }, busy_text);
-        return;
-      }
-      if (params.track_item_type) {
-        await item.handle_track_action(params.track_item_type, action, params);
-        return;
-      }
-      await item.handle_action(action, params);
+      const change = action === "install" && item.app.plugins._smart_plugin_change;
+      if (change) return run_busy_action(button, () => change, "Another change is in progress...");
+      const track = button.getAttribute("data-item-type") || item_type;
+      const busy_text = item.get_busy_text_for_track(track, action, track === item_type ? control_state : null);
+      const run = () => item.handle_track_action(track, action, params);
+      if (busy_text) await run_busy_action(button, run, busy_text);
+      else await run();
     });
   }
-  return container;
 }
 function build_control_html(control_spec) {
+  const text = escape_html(control_spec.text || "");
   if (control_spec.type === "status") {
-    return `<span class="core-installed-text">${control_spec.text}</span>`;
+    return `<span class="core-installed-text">${text === "Installed" ? "Disabled" : text}</span>`;
+  }
+  if (control_spec.action === "open_settings") {
+    return '<button type="button" class="clickable-icon smart-plugins-settings" data-action="open_settings"></button>';
+  }
+  if (control_spec.type === "toggle" && control_spec.action === "install") {
+    return `<button type="button" data-item-type="${control_spec.item_type}" data-action="install"${control_spec.disabled ? " disabled" : ""}>${text}</button>`;
   }
   if (control_spec.type === "toggle") {
-    return `<div class="smart-plugins-toggle-control" data-control-type="toggle" data-item-type="${control_spec.item_type || ""}" data-value="${control_spec.value === true}" data-disabled="${control_spec.disabled === true}" data-label="${control_spec.text || "Enable plugin"}">
-      <span class="smart-plugins-toggle-label">${control_spec.text || ""}</span>
+    return `<div class="smart-plugins-toggle-control" data-control-type="toggle" data-action="${control_spec.action || "enable"}" data-item-type="${control_spec.item_type || ""}" data-value="${control_spec.value === true}" data-disabled="${control_spec.disabled === true}" data-label="${text || "Enable plugin"}">
+      <span class="smart-plugins-toggle-label">${text}</span>
       <span class="smart-plugins-toggle-host"></span>
     </div>`;
   }
   const class_name = control_spec.variant === "primary" ? "mod-cta" : "";
-  const title_attr = control_spec.title ? ` title="${control_spec.title}" aria-label="${control_spec.title}"` : "";
-  return `<button class="${class_name}" data-action="${control_spec.action}"${title_attr}>${control_spec.text}</button>`;
+  const title = escape_html(control_spec.title || "");
+  const title_attr = title ? ` title="${title}" aria-label="${title}"` : "";
+  return `<button class="${class_name}" data-action="${control_spec.action}"${title_attr}>${text}</button>`;
 }
 async function run_busy_action(button, callback, busy_text) {
   if (!button || typeof callback !== "function") return;
@@ -27086,7 +28074,7 @@ async function run_busy_action(button, callback, busy_text) {
 }
 
 // node_modules/obsidian-smart-env/src/components/smart-plugins/login.js
-var import_obsidian29 = require("obsidian");
+var import_obsidian30 = require("obsidian");
 
 // node_modules/obsidian-smart-env/src/utils/copy_to_clipboard.js
 function emit_clipboard_event(env, event_key, payload = {}) {
@@ -27199,21 +28187,17 @@ async function render21(env, params = {}) {
   const html = build_html19.call(this, env, params);
   const frag = this.create_doc_fragment(html);
   const container = frag.firstElementChild;
-  await post_process19.call(this, env, container, params);
+  post_process19.call(this, env, container, params);
   return container;
 }
-async function post_process19(env, container, params = {}) {
-  const app2 = env?.plugin?.app || window.app;
-  const oauth_storage_prefix = get_oauth_storage_prefix(app2);
+function post_process19(env, container, params = {}) {
   const sub_exp = Number(params.sub_exp ?? 0) || 0;
-  let last_login_url = "";
   let manual_login_el = null;
   let manual_login_parent = container;
-  const token = localStorage.getItem(oauth_storage_prefix + "token") || "";
+  const token = get_smart_plugins_token(env);
   const auth_state = String(params.auth_state || "").trim() || (token ? "signed_in" : "signed_out");
   const logout = () => {
-    localStorage.removeItem(oauth_storage_prefix + "token");
-    localStorage.removeItem(oauth_storage_prefix + "refresh");
+    clear_smart_plugins_tokens(env);
     env?.events?.emit?.("pro_plugins:logged_out", {
       level: "info",
       message: "Logged out of Smart Plugins",
@@ -27227,7 +28211,7 @@ async function post_process19(env, container, params = {}) {
       manual_login_el.classList.add("smart-plugins-login-manual");
       manual_login_parent.appendChild(manual_login_el);
     }
-    manual_login_el.innerHTML = "";
+    this.empty(manual_login_el);
     const instructions = document.createElement("div");
     instructions.classList.add("smart-plugins-login-manual-instructions");
     instructions.textContent = "If the login page did not open, copy this link and paste it into your browser to open the login page:";
@@ -27246,7 +28230,8 @@ async function post_process19(env, container, params = {}) {
     btn.classList.add("mod-cta");
     btn.textContent = "Copy";
     btn.addEventListener("click", async () => {
-      await copy_to_clipboard(login_url, {
+      if (!env._smart_plugins_oauth_state) input.value = build_smart_plugins_oauth_url(env);
+      await copy_to_clipboard(input.value, {
         env,
         event_source: "smart_plugins_login.manual_link_copy",
         success_event_key: "pro_plugins:login_link_copied",
@@ -27256,38 +28241,17 @@ async function post_process19(env, container, params = {}) {
     });
     controls.appendChild(btn);
   };
-  if (auth_state === "checking") {
-    new import_obsidian29.Setting(container).setName("Checking session...").setDesc("Validating your Smart Plugins account session.");
-    return container;
-  }
-  if (auth_state === "invalid") {
-    const setting2 = new import_obsidian29.Setting(container).setName("Session needs refresh").setDesc("Invalid account credentials. Log out and log in again.");
-    setting2.addButton((btn) => {
-      btn.setButtonText("Refresh");
-      btn.onClick(() => {
-        env?.events?.emit?.("smart_plugins:store_refresh", {
-          event_source: "smart_plugins_login"
-        });
-      });
-    });
-    setting2.addButton((btn) => {
-      btn.setButtonText("Logout");
-      btn.onClick(() => {
-        logout();
-      });
-    });
-    return container;
-  }
   if (auth_state === "signed_out" || !token) {
-    const setting2 = new import_obsidian29.Setting(container).setName("Connect account").setDesc("Log in with the key provided in your Pro welcome email.");
+    const setting2 = new import_obsidian30.Setting(container).setName("Signed out").setDesc("Core plugins work without an account.");
     setting2.controlEl.classList.add("smart-plugins-login-actions");
     manual_login_parent = setting2.controlEl;
     setting2.addButton((btn) => {
-      btn.setButtonText("Login");
+      btn.setButtonText("Sign in");
       btn.onClick(() => {
-        last_login_url = initiate_smart_plugins_oauth();
+        const login_url = build_smart_plugins_oauth_url(env);
+        window.open(login_url, "_external");
         if (manual_login_el?.isConnected) {
-          render_manual_login_link(last_login_url);
+          render_manual_login_link(login_url);
         }
         env?.events?.emit?.("pro_plugins:oauth_browser_login_requested", {
           level: "info",
@@ -27300,15 +28264,14 @@ async function post_process19(env, container, params = {}) {
     alternative.classList.add("smart-plugins-login-alternative");
     const copy_link = document.createElement("a");
     copy_link.href = "#";
-    copy_link.textContent = "Copy link to login instead";
+    copy_link.textContent = "Sign in manually";
     copy_link.addEventListener("click", (event) => {
       event.preventDefault();
-      last_login_url = build_smart_plugins_oauth_url();
-      render_manual_login_link(last_login_url);
+      render_manual_login_link(build_smart_plugins_oauth_url(env));
     });
     alternative.appendChild(copy_link);
     setting2.controlEl.appendChild(alternative);
-    if (import_obsidian29.Platform.isLinux) {
+    if (import_obsidian30.Platform.isLinux) {
       const linux_note = document.createElement("div");
       linux_note.classList.add("smart-plugins-login-linux-note");
       linux_note.append("Linux installations may require ");
@@ -27322,21 +28285,30 @@ async function post_process19(env, container, params = {}) {
     }
     return container;
   }
-  if (sub_exp && sub_exp < Date.now()) {
-    const setting2 = new import_obsidian29.Setting(container).setName("All-access subscription expired").setDesc("Your Smart Plugins all-access subscription has expired. Please update your subscription to retain access to Pro plugins.");
-    setting2.addButton((btn) => {
+  const setting = new import_obsidian30.Setting(container);
+  const expired = sub_exp && sub_exp < Date.now();
+  if (auth_state === "checking") {
+    setting.setName("Smart Plugins account");
+  } else if (auth_state === "invalid") {
+    setting.setName("Session needs refresh").setDesc("Invalid account credentials. Log out and log in again.");
+  } else if (expired) {
+    setting.setName("All-access subscription expired").setDesc("Your Smart Plugins all-access subscription has expired. Please update your subscription to retain access to Pro plugins.");
+    setting.addButton((btn) => {
       btn.setButtonText("Get Pro");
-      btn.onClick(() => {
-        window.open("https://smartconnections.app/subscribe/", "_external");
-      });
+      btn.onClick(() => window.open("https://smartconnections.app/subscribe/", "_external"));
     });
-    setting2.addButton((btn) => {
+    setting.addButton((btn) => {
       btn.setButtonText("Update subscription");
-      btn.onClick(() => {
-        window.open("https://smartconnections.app/subscription-update/", "_external");
-      });
+      btn.onClick(() => window.open("https://smartconnections.app/subscription-update/", "_external"));
     });
-    setting2.addButton((btn) => {
+  } else {
+    const subscription_text = subscription_status(sub_exp);
+    setting.setDesc(
+      subscription_text ? `Signed in to Smart Plugins account. ${subscription_text}` : "Signed in to Smart Plugins account."
+    );
+  }
+  if (auth_state === "invalid" || expired) {
+    setting.addButton((btn) => {
       btn.setButtonText("Refresh");
       btn.onClick(() => {
         env?.events?.emit?.("smart_plugins:store_refresh", {
@@ -27344,30 +28316,18 @@ async function post_process19(env, container, params = {}) {
         });
       });
     });
-    return container;
   }
-  const setting = new import_obsidian29.Setting(container);
-  const subscription_text = subscription_status(sub_exp);
-  setting.setDesc(
-    subscription_text ? `Signed in to Smart Plugins account. ${subscription_text}` : "Signed in to Smart Plugins account."
-  );
   setting.addButton((btn) => {
-    btn.setButtonText("Logout");
-    btn.onClick(() => {
-      logout();
-    });
+    btn.setButtonText("Sign out");
+    btn.onClick(logout);
   });
   return container;
 }
-function build_smart_plugins_oauth_url() {
-  const state = Math.random().toString(36).slice(2);
+function build_smart_plugins_oauth_url(env) {
+  const state = crypto.getRandomValues(new Uint32Array(4)).join("-");
+  env._smart_plugins_oauth_state = state;
   const redirect_uri = encodeURIComponent("obsidian://smart-plugins/callback");
   return `${get_smart_server_url()}/oauth?client_id=smart-plugins-op&redirect_uri=${redirect_uri}&state=${state}`;
-}
-function initiate_smart_plugins_oauth() {
-  const url = build_smart_plugins_oauth_url();
-  window.open(url, "_external");
-  return url;
 }
 function subscription_status(sub_exp) {
   const normalized_sub_exp = Number(sub_exp || 0);
@@ -27380,101 +28340,29 @@ function subscription_status(sub_exp) {
   return `All-access subscription active, expires ${convert_to_time_until(normalized_sub_exp)}.`;
 }
 
-// node_modules/obsidian-smart-env/src/components/smart-plugins/referral.js
-var import_obsidian30 = require("obsidian");
-
-// node_modules/obsidian-smart-env/src/components/smart-plugins/onboarding_signup.js
-var DEFAULT_ONBOARDING_START_URL = "https://smartconnections.app/onboarding/start/";
-function build_onboarding_start_url(params = {}) {
-  const source = String(params.source || "").trim();
-  if (!source) return DEFAULT_ONBOARDING_START_URL;
-  const url = new URL(DEFAULT_ONBOARDING_START_URL);
-  url.searchParams.set("source", source);
-  return url.toString();
-}
-function get_onboarding_signup_setting_copy() {
-  return {
-    name: "Get the 12-part getting started email series",
-    description: "Receive a practical onboarding sequence with focused Smart Plugins workflows.",
-    button_text: "Subscribe"
-  };
-}
-
-// node_modules/obsidian-smart-env/src/components/smart-plugins/referral.js
+// node_modules/obsidian-smart-env/src/components/smart-plugins/onboarding.js
+var import_obsidian31 = require("obsidian");
 function build_html20(env, params = {}) {
-  return `<div class="smart-plugins-referral-component"></div>`;
+  return `<div class="smart-plugins-onboarding-component"></div>`;
 }
 async function render22(env, params = {}) {
   const html = build_html20.call(this, env, params);
   const frag = this.create_doc_fragment(html);
   const container = frag.firstElementChild;
-  await post_process20.call(this, env, container, params);
+  post_process20.call(this, env, container, params);
   return container;
 }
-async function post_process20(env, container, params = {}) {
-  const render_onboarding_signup_section = () => {
-    const copy = get_onboarding_signup_setting_copy();
-    const setting = new import_obsidian30.Setting(container).setName(copy.name).setDesc(copy.description);
-    setting.addButton((btn) => {
-      btn.setButtonText(copy.button_text);
-      btn.onClick(() => {
-        const onboarding_url = build_onboarding_start_url({ source: "plugins_settings" });
-        window.open(onboarding_url, "_external");
-        env?.events?.emit?.("onboarding:opened_signup", {
-          event_source: "smart_plugins_referral"
-        });
+function post_process20(env, container, params = {}) {
+  const setting = new import_obsidian31.Setting(container).setName("Get the 12-part getting started email series").setDesc("Receive a practical onboarding sequence with focused Smart Plugins workflows.");
+  setting.addButton((btn) => {
+    btn.setButtonText("Subscribe");
+    btn.onClick(() => {
+      window.open("https://smartconnections.app/onboarding/start/?source=plugins_settings", "_external");
+      env?.events?.emit?.("onboarding:opened_signup", {
+        event_source: "smart_plugins_onboarding"
       });
     });
-  };
-  const emit_referral_event = (event_key) => {
-    env?.events?.emit?.(event_key, {
-      event_source: "smart_plugins_referral"
-    });
-  };
-  render_onboarding_signup_section();
-  const token = String(params.token || "").trim();
-  if (!token) {
-    const setting = new import_obsidian30.Setting(container).setName("Give $30 off Pro. Get 30 days of Pro").setDesc("Start a free trial to unlock your referral link.");
-    setting.addButton((btn) => {
-      btn.setButtonText("Start free trial");
-      btn.onClick(() => {
-        window.open("https://smartconnections.app/pro-plugins/", "_external");
-      });
-    });
-    return container;
-  }
-  const sub_exp = Number(params.sub_exp ?? 0) || 0;
-  if (sub_exp && sub_exp < Date.now()) {
-    return container;
-  }
-  try {
-    const stats = await fetch_referral_stats({ token });
-    const referral_link = String(stats?.referral_link || "").trim();
-    if (!referral_link) return container;
-    const setting = new import_obsidian30.Setting(container).setName("Referral link").setDesc("Give $30 off Pro. Get 30 days of Pro.");
-    setting.addButton((btn) => {
-      btn.setButtonText("Copy link");
-      btn.onClick(async () => {
-        const copied = await copy_to_clipboard(referral_link, {
-          env,
-          event_source: "smart_plugins_referral.copy_link",
-          success_event_key: "referrals:copied_link_notice",
-          error_event_key: "referrals:copy_link_failed",
-          unavailable_event_key: "referrals:copy_link_unavailable"
-        });
-        if (copied) emit_referral_event("referrals:copied_link");
-      });
-    });
-    setting.addButton((btn) => {
-      btn.setButtonText("Open referrals");
-      btn.onClick(() => {
-        window.open("https://smartconnections.app/my-referrals/", "_external");
-        emit_referral_event("referrals:opened_dashboard");
-      });
-    });
-  } catch (err) {
-    console.error("[smart-plugins:referral] Failed to load referral stats:", err);
-  }
+  });
   return container;
 }
 
@@ -27482,7 +28370,7 @@ async function post_process20(env, container, params = {}) {
 var source_inspector_default = '.smart-source-inspector-modal {\n  --source-inspector-gap: var(--size-4-4);\n\n  width: min(1040px, 94vw);\n  max-width: 1040px;\n  max-height: 92vh;\n}\n\n.smart-source-inspector-modal .modal-content {\n  padding-top: var(--size-4-2);\n}\n\n.source-inspector {\n  display: flex;\n  flex-direction: column;\n  gap: var(--source-inspector-gap, var(--size-4-4));\n  min-width: 0;\n  padding-bottom: var(--size-4-4);\n}\n\n.source-inspector button,\n.source-inspector input {\n  font: inherit;\n}\n\n.source-inspector__header {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: var(--size-4-4);\n  padding: var(--size-4-4);\n  border: 1px solid var(--background-modifier-border);\n  border-radius: var(--radius-l);\n  background: var(--background-secondary);\n}\n\n.source-inspector__heading {\n  min-width: 0;\n}\n\n.source-inspector__eyebrow {\n  margin-bottom: var(--size-4-1);\n  color: var(--text-accent);\n  font-size: var(--font-ui-smaller);\n  font-weight: var(--font-semibold);\n  letter-spacing: 0.08em;\n  text-transform: uppercase;\n}\n\n.source-inspector__heading h2,\n.source-inspector__section-heading h3,\n.source-inspector__block h4 {\n  margin: 0;\n}\n\n.source-inspector__path {\n  margin: var(--size-4-1) 0 0;\n  overflow: hidden;\n  color: var(--text-muted);\n  font-family: var(--font-monospace);\n  font-size: var(--font-ui-small);\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.source-inspector__source-status {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: var(--size-4-2);\n  margin-top: var(--size-4-3);\n  color: var(--text-muted);\n  font-size: var(--font-ui-small);\n}\n\n.source-inspector__header-actions,\n.source-inspector__block-actions,\n.source-inspector__source-data-toolbar {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: var(--size-4-2);\n}\n\n.source-inspector__summary {\n  display: grid;\n  grid-template-columns: repeat(4, minmax(0, 1fr));\n  gap: var(--size-4-3);\n}\n\n.source-inspector__metric {\n  min-width: 0;\n  padding: var(--size-4-3);\n  border: 1px solid var(--background-modifier-border);\n  border-radius: var(--radius-m);\n  background: var(--background-primary-alt);\n}\n\n.source-inspector__metric-label {\n  color: var(--text-muted);\n  font-size: var(--font-ui-smaller);\n  font-weight: var(--font-semibold);\n  text-transform: uppercase;\n}\n\n.source-inspector__metric-value {\n  margin-top: var(--size-4-1);\n  overflow: hidden;\n  color: var(--text-normal);\n  font-size: 1.45em;\n  font-variant-numeric: tabular-nums;\n  font-weight: var(--font-bold);\n  line-height: 1.15;\n  text-overflow: ellipsis;\n}\n\n.source-inspector__metric-detail {\n  min-height: 1.35em;\n  margin-top: var(--size-4-1);\n  color: var(--text-muted);\n  font-size: var(--font-ui-smaller);\n}\n\n.source-inspector__badge {\n  display: inline-flex;\n  align-items: center;\n  min-height: 24px;\n  padding: 0 var(--size-4-2);\n  border: 1px solid var(--background-modifier-border);\n  border-radius: 999px;\n  background: var(--background-primary-alt);\n  color: var(--text-muted);\n  font-size: var(--font-ui-smaller);\n  font-weight: var(--font-semibold);\n  white-space: nowrap;\n}\n\n.source-inspector__badge[data-tone="embedded"] {\n  border-color: var(--color-green);\n  color: var(--color-green);\n}\n\n.source-inspector__badge[data-tone="missing"] {\n  border-color: var(--text-error);\n  color: var(--text-error);\n}\n\n.source-inspector__badge[data-tone="unexpected"] {\n  border-color: var(--text-warning);\n  color: var(--text-warning);\n}\n\n.source-inspector__badge[data-tone="loading"] {\n  color: var(--text-accent);\n}\n\n.source-inspector__source-data {\n  border: 1px solid var(--background-modifier-border);\n  border-radius: var(--radius-m);\n  background: var(--background-primary-alt);\n}\n\n.source-inspector__source-data > summary {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: var(--size-4-3);\n  padding: var(--size-4-3);\n  cursor: pointer;\n  font-weight: var(--font-semibold);\n}\n\n.source-inspector__source-data-hint {\n  color: var(--text-muted);\n  font-size: var(--font-ui-smaller);\n  font-weight: var(--font-normal);\n}\n\n.source-inspector__source-data-toolbar {\n  justify-content: flex-end;\n  padding: 0 var(--size-4-3) var(--size-4-2);\n}\n\n.source-inspector__source-data pre,\n.source-inspector__embed-input pre,\n.source-inspector__full-content pre {\n  margin: 0;\n  padding: var(--size-4-3);\n  border-top: 1px solid var(--background-modifier-border);\n  overflow: auto;\n  background: var(--background-secondary);\n  color: var(--text-normal);\n  font-size: var(--font-ui-smaller);\n  line-height: 1.45;\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n}\n\n.source-inspector__source-data pre {\n  max-height: 360px;\n}\n\n.source-inspector__blocks-section {\n  min-width: 0;\n}\n\n.source-inspector__section-heading {\n  display: flex;\n  align-items: flex-end;\n  justify-content: space-between;\n  gap: var(--size-4-3);\n  margin-bottom: var(--size-4-3);\n}\n\n.source-inspector__section-heading p {\n  margin: var(--size-4-1) 0 0;\n  color: var(--text-muted);\n  font-size: var(--font-ui-small);\n}\n\n.source-inspector__timing {\n  color: var(--text-muted);\n  font-size: var(--font-ui-smaller);\n  white-space: nowrap;\n}\n\n.source-inspector__toolbar {\n  position: sticky;\n  top: 0;\n  z-index: 2;\n  display: flex;\n  flex-direction: column;\n  gap: var(--size-4-2);\n  margin: 0 calc(var(--size-4-2) * -1) var(--size-4-3);\n  padding: var(--size-4-2);\n  border: 1px solid var(--background-modifier-border);\n  border-radius: var(--radius-m);\n  background: var(--background-primary);\n  box-shadow: var(--shadow-s);\n}\n\n.source-inspector__search {\n  display: grid;\n  grid-template-columns: auto minmax(160px, 1fr);\n  align-items: center;\n  gap: var(--size-4-2);\n  color: var(--text-muted);\n  font-size: var(--font-ui-small);\n  font-weight: var(--font-semibold);\n}\n\n.source-inspector__search input {\n  width: 100%;\n}\n\n.source-inspector__filters {\n  display: flex;\n  flex-wrap: wrap;\n  gap: var(--size-4-1);\n}\n\n.source-inspector__filters button {\n  display: inline-flex;\n  align-items: center;\n  gap: var(--size-4-1);\n  min-height: 30px;\n  padding: 0 var(--size-4-2);\n  border-radius: 999px;\n  color: var(--text-muted);\n}\n\n.source-inspector__filters button.is-active {\n  border-color: var(--interactive-accent);\n  background: var(--interactive-accent);\n  color: var(--text-on-accent);\n}\n\n.source-inspector__filter-count {\n  min-width: 1.3em;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n}\n\n.source-inspector__results {\n  min-height: 1.4em;\n  margin-bottom: var(--size-4-2);\n  color: var(--text-muted);\n  font-size: var(--font-ui-small);\n}\n\n.source-inspector__blocks-container {\n  display: flex;\n  flex-direction: column;\n  gap: var(--size-4-3);\n  min-width: 0;\n}\n\n.source-inspector__block {\n  min-width: 0;\n  overflow: hidden;\n  border: 1px solid var(--background-modifier-border);\n  border-left-width: 3px;\n  border-radius: var(--radius-m);\n  background: var(--background-primary-alt);\n}\n\n.source-inspector__block[data-tone="embedded"] {\n  border-left-color: var(--color-green);\n}\n\n.source-inspector__block[data-tone="missing"] {\n  border-left-color: var(--text-error);\n}\n\n.source-inspector__block[data-tone="unexpected"] {\n  border-left-color: var(--text-warning);\n}\n\n.source-inspector__block[data-tone="skipped"] {\n  border-left-color: var(--text-faint);\n}\n\n.source-inspector__block-header {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: var(--size-4-3);\n  padding: var(--size-4-3);\n  border-bottom: 1px solid var(--background-modifier-border);\n}\n\n.source-inspector__block-identity {\n  min-width: 0;\n}\n\n.source-inspector__block h4 {\n  overflow-wrap: anywhere;\n  font-size: var(--font-ui-medium);\n}\n\n.source-inspector__block-metadata {\n  margin-top: var(--size-4-1);\n  color: var(--text-muted);\n  font-family: var(--font-monospace);\n  font-size: var(--font-ui-smaller);\n}\n\n.source-inspector__block-content {\n  max-height: 300px;\n  margin: 0;\n  padding: var(--size-4-3);\n  overflow: auto;\n  background: var(--background-primary);\n  color: var(--text-normal);\n  font-family: var(--font-monospace);\n  font-size: var(--font-ui-small);\n  line-height: 1.5;\n  tab-size: 2;\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n}\n\n.source-inspector__embed-input,\n.source-inspector__full-content {\n  border-top: 1px solid var(--background-modifier-border);\n}\n\n.source-inspector__embed-input summary,\n.source-inspector__full-content summary {\n  padding: var(--size-4-2) var(--size-4-3);\n  cursor: pointer;\n  color: var(--text-muted);\n  font-size: var(--font-ui-small);\n  font-weight: var(--font-semibold);\n}\n\n.source-inspector__embed-input pre {\n  max-height: 300px;\n}\n\n.source-inspector__full-content pre {\n  max-height: 420px;\n}\n\n.source-inspector__loading,\n.source-inspector__empty,\n.source-inspector__error {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: var(--size-4-2);\n  min-height: 120px;\n  padding: var(--size-4-4);\n  border: 1px dashed var(--background-modifier-border);\n  border-radius: var(--radius-m);\n  color: var(--text-muted);\n  text-align: center;\n}\n\n.source-inspector__error {\n  color: var(--text-error);\n}\n\n.source-inspector__spinner {\n  width: 16px;\n  height: 16px;\n  border: 2px solid var(--background-modifier-border);\n  border-top-color: var(--interactive-accent);\n  border-radius: 50%;\n  animation: source-inspector-spin 0.8s linear infinite;\n}\n\n.source-inspector__load-more {\n  display: block;\n  margin: var(--size-4-3) auto 0;\n}\n\n@keyframes source-inspector-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n@media (max-width: 720px) {\n  .source-inspector__header,\n  .source-inspector__section-heading,\n  .source-inspector__block-header {\n    align-items: stretch;\n    flex-direction: column;\n  }\n\n  .source-inspector__header-actions,\n  .source-inspector__block-actions {\n    justify-content: flex-start;\n  }\n\n  .source-inspector__summary {\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n  }\n\n  .source-inspector__search {\n    grid-template-columns: 1fr;\n  }\n\n  .source-inspector__timing {\n    white-space: normal;\n  }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .source-inspector__spinner {\n    animation: none;\n  }\n}\n';
 
 // node_modules/obsidian-smart-env/src/actions/env/inspect_active_note.js
-var import_obsidian31 = require("obsidian");
+var import_obsidian32 = require("obsidian");
 var DEFAULT_YIELD_AFTER_MS2 = 10;
 var YIELD_CHECK_INTERVAL2 = 64;
 function env_inspect_active_note() {
@@ -27510,12 +28398,15 @@ function env_inspect_active_note() {
 }
 var menus2 = {
   "env:status_bar_menu": {
+    when() {
+      return this.env.state === "loaded";
+    },
     title: "Inspect active note",
     icon: "search",
     order: 10
   }
 };
-var SmartNoteInspectModal = class extends import_obsidian31.Modal {
+var SmartNoteInspectModal = class extends import_obsidian32.Modal {
   constructor(smart_connections_plugin, entity) {
     super(smart_connections_plugin.app);
     this.smart_connections_plugin = smart_connections_plugin;
@@ -28405,16 +29296,17 @@ function now_ms4() {
 }
 
 // node_modules/obsidian-smart-env/src/components/status_bar.js
-var import_obsidian33 = require("obsidian");
+var import_obsidian34 = require("obsidian");
 
 // node_modules/obsidian-smart-env/src/utils/register_status_bar_context_menu.js
-var import_obsidian32 = require("obsidian");
+var import_obsidian33 = require("obsidian");
 function register_status_bar_context_menu(env, status_container, deps = {}) {
-  const { Menu: MenuClass = import_obsidian32.Menu } = deps;
+  const { Menu: MenuClass = import_obsidian33.Menu } = deps;
   const plugin = env.main;
   const on_context_menu = (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
+    if (!["init", "loading", "loaded"].includes(env.state)) return env.open_env_status_view();
     const menu = new MenuClass(plugin.app);
     env.build_menu?.("env:status_bar_menu", menu, env, {
       status_container,
@@ -28540,6 +29432,7 @@ function post_process22(env, container, opts = {}) {
     noop() {
     },
     context_menu(event) {
+      if (env.state !== "loaded") return env.open_env_status_view();
       const context_event = new MouseEvent("contextmenu", {
         bubbles: true,
         cancelable: true,
@@ -28557,7 +29450,7 @@ function post_process22(env, container, opts = {}) {
       title
     } = status_state;
     if (icon_slot) {
-      (0, import_obsidian33.setIcon)(icon_slot, "smart-connections");
+      (0, import_obsidian34.setIcon)(icon_slot, "smart-connections");
     }
     update_indicator(status_state);
     update_progress(activity_state);
@@ -28641,7 +29534,7 @@ function render25(display_right, params = {}) {
 }
 
 // node_modules/obsidian-smart-env/src/components/supporter_callout.js
-var import_obsidian34 = require("obsidian");
+var import_obsidian35 = require("obsidian");
 function build_html24(plugin, opts = {}) {
   const { plugin_name = plugin.manifest.name } = opts;
   return `<div class="wrapper">
@@ -28708,19 +29601,18 @@ function render26(plugin, opts = {}) {
 }
 async function post_process23(plugin, container) {
   const icon_container = container.querySelector(".callout-icon");
-  const icon = (0, import_obsidian34.getIcon)("hand-heart");
+  const icon = (0, import_obsidian35.getIcon)("hand-heart");
   if (icon) {
     this.empty(icon_container);
     icon_container.appendChild(icon);
   }
-  const oauth_storage_prefix = plugin.app.vault.getName().toLowerCase().replace(/[^a-z0-9]/g, "_") + "_smart_plugins_oauth_";
-  const is_logged_in = !!localStorage.getItem(oauth_storage_prefix + "token");
+  const is_logged_in = Boolean(get_smart_plugins_token(plugin.env));
   if (is_logged_in) container.querySelector("#footer-callout").style.display = "none";
   await this.render_setting_components(container, { scope: plugin.env });
 }
 
 // node_modules/obsidian-smart-env/src/components/user_agreement_callout.js
-var import_obsidian35 = require("obsidian");
+var import_obsidian36 = require("obsidian");
 function build_html25(plugin, opts = {}) {
   const { plugin_name = plugin.manifest.name } = opts;
   return `<div class="wrapper">
@@ -28748,7 +29640,7 @@ function render27(plugin, opts = {}) {
   const frag = this.create_doc_fragment(html);
   const callout = frag.querySelector("#footer-callout");
   const icon_container = callout.querySelector(".callout-icon");
-  const icon = (0, import_obsidian35.getIcon)("smart-connections");
+  const icon = (0, import_obsidian36.getIcon)("smart-connections");
   if (icon) {
     this.empty(icon_container);
     icon_container.appendChild(icon);
@@ -29067,6 +29959,7 @@ async function context_copy_link_tree(params = {}) {
     unavailable_event_key: "context:clipboard_copy_unavailable"
   });
   if (!copied) return false;
+  this.record_usage();
   this.emit_event("context:link_tree_copied", {
     level: "info",
     message: "Copied link tree to clipboard.",
@@ -29166,6 +30059,7 @@ async function copy_to_clipboard2(params = {}) {
     unavailable_event_key: "context:clipboard_copy_unavailable"
   });
   if (!copied) return false;
+  this.record_usage();
   const message = format_stats_message({
     item_count: context_items.length,
     char_count: content.length,
@@ -29393,10 +30287,11 @@ async function context_item_remove(params = {}) {
     await params.on_remove(click_event, this);
     return true;
   }
-  const smart_context = this?.collection?.smart_context || params.smart_context || params.ctx;
-  if (typeof smart_context?.remove_item !== "function") return false;
-  smart_context.remove_item(this.key);
-  return true;
+  const smart_context = this?.context_items?.smart_context || params.smart_context || params.ctx || this?.collection?.smart_context;
+  if (typeof smart_context?.remove_by_path !== "function") return false;
+  const folder = params.folder === true || this.data?.folder === true || this.data?.kind === "folder";
+  const removed_keys = await smart_context.remove_by_path(this.key, { folder });
+  return removed_keys.length > 0;
 }
 var menus7 = {
   "context_item:action_menu": {
@@ -29585,7 +30480,10 @@ function context_suggest_blocks(params = {}) {
       this.add_item(block.key);
     },
     arrow_left_action: ({ modal }) => {
-      modal.update_suggestions("context_suggest_sources");
+      if (modal.set_active_source_mode) {
+        return modal.set_active_source_mode("context_suggest_sources");
+      }
+      return modal.update_suggestions("context_suggest_sources");
     }
   }));
 }
@@ -29600,7 +30498,7 @@ var menus8 = {
 };
 
 // node_modules/obsidian-smart-env/src/actions/context-suggest/contexts.js
-var import_obsidian36 = require("obsidian");
+var import_obsidian37 = require("obsidian");
 var display_name2 = "Add named contexts";
 var display_description2 = "Reuse a saved context or browse its sources.";
 var version = "3.0.2";
@@ -29611,7 +30509,7 @@ var menus9 = {
     order: 30
   }
 };
-var MOD_CHAR = import_obsidian36.Platform.isMacOS ? "\u2318" : "Ctrl";
+var MOD_CHAR = import_obsidian37.Platform.isMacOS ? "\u2318" : "Ctrl";
 function set_named_context_list_instructions(modal) {
   modal?.setInstructions?.([
     { command: "Enter / \u2192", purpose: "Browse context items" },
@@ -29757,7 +30655,7 @@ async function context_suggest_contexts(params = {}) {
 }
 
 // node_modules/obsidian-smart-env/src/actions/context-suggest/sources.js
-var import_obsidian37 = require("obsidian");
+var import_obsidian38 = require("obsidian");
 
 // node_modules/obsidian-smart-env/src/utils/smart-context/source_folder_utils.js
 function normalize_folder_path(folder_path = "") {
@@ -29782,7 +30680,7 @@ function get_sources_list(ctx, params = {}) {
 }
 
 // node_modules/obsidian-smart-env/src/actions/context-suggest/sources.js
-var MOD_CHAR2 = import_obsidian37.Platform.isMacOS ? "\u2318" : "Ctrl";
+var MOD_CHAR2 = import_obsidian38.Platform.isMacOS ? "\u2318" : "Ctrl";
 var DEFAULT_SOURCE_FILE_TYPES = /* @__PURE__ */ new Set(["md", "base", "canvas"]);
 function build_source_suggestions(ctx, sources) {
   return sources.map((source) => ({
@@ -29827,14 +30725,19 @@ var menus10 = {
 
 // node_modules/obsidian-smart-env/src/actions/env/browse_smart_plugins.js
 function env_browse_smart_plugins(params = {}) {
-  this?.events?.emit?.("smart_plugins:browse", {
+  const open2 = () => (this.global_ref?.smart_env || this).events?.emit?.("smart_plugins:browse", {
     event_source: params.event_source
   });
+  const workspace = this.obsidian_app?.workspace;
+  if (workspace?.layoutReady === false) workspace.onLayoutReady(() => queueMicrotask(open2));
+  else open2();
   return true;
 }
 var commands = {
   "browse-smart-plugins": {
+    before_load: true,
     name: "Browse Smart Plugins",
+    icon: "smart-plugins",
     register_when({ plugin, env }) {
       return plugin === env.main;
     }
@@ -29843,13 +30746,13 @@ var commands = {
 var menus11 = {
   "env:status_bar_menu": {
     title: "Browse Smart Plugins",
-    icon: "package",
+    icon: "smart-plugins",
     order: 60
   }
 };
 
 // node_modules/obsidian-smart-env/src/actions/env/export_data.js
-var import_obsidian38 = require("obsidian");
+var import_obsidian39 = require("obsidian");
 var DEFAULT_EXPORT_CHUNK_SIZE = 1024 * 1024;
 var DEFAULT_EXPORT_COLLECTION_KEYS = [
   "smart_sources",
@@ -29868,6 +30771,9 @@ function env_export_data(params = {}) {
 }
 var menus12 = {
   "env:status_bar_menu": {
+    when() {
+      return this.env.state === "loaded";
+    },
     title: "Export data",
     icon: "download",
     order: 30,
@@ -29876,7 +30782,7 @@ var menus12 = {
     }
   }
 };
-var ExportDataModal = class extends import_obsidian38.Modal {
+var ExportDataModal = class extends import_obsidian39.Modal {
   constructor(app2, env, params = {}) {
     super(app2);
     this.env = env;
@@ -29906,7 +30812,7 @@ var ExportDataModal = class extends import_obsidian38.Modal {
     DEFAULT_EXPORT_COLLECTION_KEYS.forEach((collection_key) => {
       this.render_collection_setting(collection_key);
     });
-    new import_obsidian38.Setting(this.contentEl).setName("Include embedding vectors").setDesc("Adds the current embedding vector as vec on each exported item. This can make exports much larger.").addToggle((toggle) => {
+    new import_obsidian39.Setting(this.contentEl).setName("Include embedding vectors").setDesc("Adds the current embedding vector as vec on each exported item. This can make exports much larger.").addToggle((toggle) => {
       toggle.setValue(this.include_vectors).onChange((value) => {
         this.include_vectors = value;
       });
@@ -29927,7 +30833,7 @@ var ExportDataModal = class extends import_obsidian38.Modal {
     this.progress_el.style.height = "0.75rem";
     this.progress_el.style.marginTop = "var(--size-4-2)";
     this.progress_el.style.marginBottom = "var(--size-4-2)";
-    new import_obsidian38.Setting(this.contentEl).addButton((button) => {
+    new import_obsidian39.Setting(this.contentEl).addButton((button) => {
       this.export_button = button;
       button.setButtonText("Export").setCta().onClick(async () => {
         await this.run_export();
@@ -29939,8 +30845,8 @@ var ExportDataModal = class extends import_obsidian38.Modal {
     const available = Boolean(collection?.items);
     const item_count = Object.keys(collection?.items || {}).length;
     const label = COLLECTION_LABELS[collection_key] || collection_key;
-    const description = available ? `${item_count} ${item_count === 1 ? "item" : "items"}` : "Collection unavailable";
-    new import_obsidian38.Setting(this.contentEl).setName(label).setDesc(description).addToggle((toggle) => {
+    const description3 = available ? `${item_count} ${item_count === 1 ? "item" : "items"}` : "Collection unavailable";
+    new import_obsidian39.Setting(this.contentEl).setName(label).setDesc(description3).addToggle((toggle) => {
       toggle.setValue(Boolean(this.selected_collections[collection_key])).setDisabled(!available).onChange((value) => {
         this.selected_collections[collection_key] = value;
       });
@@ -30299,6 +31205,407 @@ var action_scope = {
   type: "env"
 };
 
+// node_modules/obsidian-smart-env/src/actions/env/install_smart_plugin.js
+var import_obsidian41 = require("obsidian");
+
+// node_modules/obsidian-smart-env/src/utils/smart_plugin_updates.js
+var import_obsidian40 = require("obsidian");
+var plugin_commit_file_names = ["main.js", "styles.css", "manifest.json"];
+async function commit_staged_plugin_updates(params = {}) {
+  const adapter = params.adapter;
+  const config_dir = String(params.config_dir || "").trim();
+  if (!adapter || !config_dir || !Array.isArray(params.staged_updates) || !params.staged_updates.length) {
+    throw new Error("Missing staged Smart Plugin update data.");
+  }
+  let staged_updates, snapshots;
+  try {
+    staged_updates = params.staged_updates.map(validate_staged_plugin_update);
+    snapshots = await snapshot_plugin_files(adapter, config_dir, staged_updates);
+  } catch (error) {
+    error.write_started = false;
+    throw error;
+  }
+  let attempted = 0;
+  const verify = async (start = 0) => {
+    for (const { file_path, staged_text, plugin_id, file_name } of snapshots.slice(start, attempted)) {
+      try {
+        if (await adapter.read(file_path) !== staged_text) throw new Error(`Could not verify ${file_path}.`);
+      } catch (error) {
+        throw Object.assign(error, { plugin_id, file_name });
+      }
+    }
+  };
+  try {
+    for (const { update, files } of staged_updates) {
+      const first = attempted;
+      for (const file_name of plugin_commit_file_names) {
+        const snapshot = snapshots[attempted];
+        const { file_path } = snapshot;
+        const file = files.get(file_name);
+        try {
+          if (file_name === "manifest.json") await verify(first);
+          const current = await adapter.exists(file_path) ? await adapter.read(file_path) : null;
+          if (current !== snapshot.text) throw new Error(`Plugin file changed before writing ${file_path}.`);
+          params.assert_current?.();
+          snapshot.staged_text = file.text;
+          const options = build_file_write_options(file);
+          attempted++;
+          if (update.item_type === "pro" && typeof adapter.writeBinary === "function") {
+            await adapter.writeBinary(file_path, file.data, options);
+          } else {
+            await adapter.write(file_path, snapshot.staged_text, options);
+          }
+        } catch (error) {
+          error.plugin_id ??= update.plugin_id;
+          error.file_name ??= file_name;
+          throw error;
+        }
+      }
+    }
+    await verify();
+    return verify;
+  } catch (error) {
+    error.write_started = attempted > 0;
+    if (!attempted) throw error;
+    try {
+      await restore_plugin_file_snapshots(adapter, snapshots.slice(0, attempted));
+      error.rollback_succeeded = true;
+    } catch (rollback_error) {
+      error.rollback_succeeded = false;
+      error.rollback_error = rollback_error;
+    }
+    throw error;
+  }
+}
+function validate_staged_plugin_update(staged_update = {}) {
+  const update = staged_update.update || {};
+  const files = Array.isArray(staged_update.files) ? staged_update.files : [];
+  const files_by_name = /* @__PURE__ */ new Map();
+  const decoder = new TextDecoder();
+  for (const file of files) {
+    if (!file?.data || typeof file.data.byteLength !== "number") {
+      throw new Error(`Missing downloaded data for ${file?.fileName || "plugin file"}.`);
+    }
+    files_by_name.set(file.fileName, { ...file, text: decoder.decode(file.data) });
+  }
+  for (const file_name of install_file_names) {
+    if (!files_by_name.has(file_name)) {
+      throw new Error(`Missing ${file_name} for "${update.plugin_id || "plugin"}".`);
+    }
+  }
+  if (files.length !== install_file_names.length) {
+    throw new Error("Unexpected plugin files.");
+  }
+  if (!files_by_name.get("main.js").text.trim()) {
+    throw new Error(`Downloaded main.js is empty for "${update.plugin_id || "plugin"}".`);
+  }
+  let manifest;
+  try {
+    manifest = JSON.parse(files_by_name.get("manifest.json").text);
+  } catch (error) {
+    throw new Error(`Downloaded manifest.json is invalid for "${update.plugin_id || "plugin"}".`);
+  }
+  if (!matches_plugin_release(manifest, update)) {
+    throw new Error(`Downloaded manifest id, version or edition does not match ${update.plugin_id} v${update.version}.`);
+  }
+  return { update, files: files_by_name };
+}
+function build_file_write_options(file = {}) {
+  const accessed_at = Number(file?.accessed_at);
+  if (!Number.isFinite(accessed_at) || accessed_at <= 0) return void 0;
+  return {
+    ctime: accessed_at,
+    mtime: accessed_at
+  };
+}
+function assert_existing_plugin_file(update, file_name, text) {
+  const { plugin_id, installed_type, installed_version } = update;
+  if (!installed_type) throw new Error(`Found ${plugin_id}/${file_name} without a verified installation. Check the existing plugin folder before installing.`);
+  if (file_name !== "manifest.json") return;
+  const expected = { ...update, item_type: installed_type, version: installed_version };
+  if (!matches_plugin_release(JSON.parse(text), expected)) {
+    throw new Error(`Plugin files for ${plugin_id} changed. Reload Obsidian before installing.`);
+  }
+}
+async function snapshot_plugin_files(adapter, config_dir, staged_updates) {
+  const snapshots = [];
+  for (const { update } of staged_updates) {
+    const { plugin_id, installed_type } = update;
+    const base_folder = `${config_dir}/plugins/${plugin_id}`;
+    if (!installed_type && !await adapter.exists(base_folder)) await adapter.mkdir(base_folder);
+    for (const file_name of plugin_commit_file_names) {
+      const file_path = `${base_folder}/${file_name}`;
+      const exists = await adapter.exists(file_path);
+      const text = exists ? await adapter.read(file_path) : null;
+      if (installed_type && file_name !== "styles.css" && !text?.trim()) {
+        throw new Error(`Missing installed file ${file_path}. Reload Obsidian before updating.`);
+      }
+      if (exists) assert_existing_plugin_file(update, file_name, text);
+      snapshots.push({
+        plugin_id,
+        file_name,
+        file_path,
+        text,
+        stat: exists && typeof adapter.stat === "function" ? await adapter.stat(file_path) : null
+      });
+    }
+  }
+  return snapshots;
+}
+async function restore_plugin_file_snapshots(adapter, snapshots = []) {
+  let first_error = null;
+  for (const snapshot of snapshots) {
+    try {
+      const current = await adapter.exists(snapshot.file_path) ? await adapter.read(snapshot.file_path) : null;
+      if (current === snapshot.text) continue;
+      if (current !== snapshot.staged_text) throw new Error(`Preserved external change to ${snapshot.file_path}.`);
+      if (snapshot.text !== null) {
+        const write_options = snapshot.stat ? {
+          ctime: snapshot.stat.ctime,
+          mtime: snapshot.stat.mtime
+        } : void 0;
+        await adapter.write(snapshot.file_path, snapshot.text, write_options);
+        if (await adapter.read(snapshot.file_path) !== snapshot.text) {
+          throw new Error(`Could not restore ${snapshot.file_path}.`);
+        }
+        continue;
+      }
+      await adapter.remove(snapshot.file_path);
+      if (await adapter.exists(snapshot.file_path)) throw new Error(`Could not remove ${snapshot.file_path}.`);
+    } catch (error) {
+      if (!first_error) first_error = error;
+    }
+  }
+  if (first_error) throw first_error;
+}
+
+// node_modules/obsidian-smart-env/src/actions/env/install_smart_plugin.js
+var action_scope2 = { type: "env" };
+async function env_install_smart_plugin(params = {}) {
+  const { plugin_id, item_type, signal } = params;
+  const discover = Object.hasOwn(params, "resolve_missing_tag");
+  let requested_version = discover ? "" : params.requested_version;
+  let version9 = typeof requested_version === "string" && normalize_release_version(requested_version);
+  const valid_release = discover ? item_type === "core" && params.resolve_missing_tag === true && !Object.hasOwn(params, "requested_version") : version9;
+  if (typeof plugin_id !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(plugin_id) || !["core", "pro"].includes(item_type) || !valid_release) {
+    throw new Error("Select an available plugin release and try again.");
+  }
+  return await with_smart_plugin_change(this, async (app2, known) => {
+    const { plugins, vault } = app2;
+    const { adapter, configDir: config_dir } = vault;
+    const { session, result } = this._smart_plugins_catalog || {};
+    const group = build_plugin_groups(result?.catalog, plugins.manifests, this.pending_plugin_installs).get(plugin_id);
+    const plugin = group?.[item_type];
+    const repo = get_plugin_repo(plugin);
+    const method = plugin?.install_method;
+    const selected = { plugin_id, item_type, repo, install_method: method, version: plugin?.version };
+    const is_pro = item_type === "pro";
+    const native = !is_pro && method === "obsidian";
+    const before = get_plugin_install_state(this, plugin_id, group);
+    const installed_type = before.pending_type || before.type;
+    const installed_version = before.pending_version || before.version;
+    const folder = `${config_dir}/plugins/${plugin_id}`;
+    const target = { plugin_id, dir: folder, installed_type, installed_version, has_core_track: group?.has_core_track };
+    const needs_scan = !installed_type && Boolean(before.enabled || plugins.plugins[plugin_id]);
+    const assert_current = () => {
+      if (!requested_version) signal?.throwIfAborted();
+      const current = this._smart_plugins_catalog;
+      const offer2 = find_matching_plugin_offer(current?.result?.catalog, selected, requested_version);
+      if (!offer2 || !repo || session !== get_smart_plugins_session(this) || current.session !== session || !is_plugin_selection_current(this, plugin_id, group, before, app2)) {
+        const error = new Error("Plugin selection changed. Reopen Smart Plugins and select the release again.");
+        if (!requested_version) error.code = "smart_plugins_stale_offer";
+        throw error;
+      }
+      if (is_pro && (!session || current.result.rejected || offer2.entitled !== true)) {
+        throw new Error("An active Pro entitlement is required for this release.");
+      }
+      if (!installed_type && plugins.plugins[plugin_id] && (!needs_scan || plugin_is_running(app2, plugin_id))) {
+        throw new Error(`Obsidian still has ${plugin_id} registered. Check Community plugins for an active copy before reinstalling.`);
+      }
+      return offer2;
+    };
+    let offer = assert_current();
+    if (installed_type && (before.id !== plugin_id || before.dir && before.dir !== folder)) {
+      throw new Error(`Check the installed ID and folder for ${plugin_id} before updating.`);
+    }
+    if (!is_pro && !native && method !== "github") throw new Error("Unknown install method.");
+    if (installed_type && installed_type !== item_type && !is_pro) {
+      throw new Error("This plugin already has Pro installed.");
+    }
+    let release;
+    if (discover || needs_scan) {
+      try {
+        if (discover) {
+          release = await get_core_release(offer, import_obsidian41.requestUrl);
+          const tag = release?.tag_name;
+          if (typeof tag !== "string" || tag.trim() !== tag || !normalize_release_version(tag)) {
+            throw new Error("Could not identify a Core release. Refresh Smart Plugins and try again.");
+          }
+          if (needs_scan) assert_current();
+        }
+        if (needs_scan || known.some((id) => !plugins.manifests?.[id])) {
+          await refresh_plugin_manifests(this, null, known, app2);
+        }
+      } finally {
+        offer = assert_current();
+      }
+    }
+    if (discover) {
+      set_core_release_metadata(offer, release);
+      requested_version = offer.requested_version;
+      version9 = offer.version;
+      const displayed = normalize_release_version(selected.version);
+      if (displayed && displayed !== version9) {
+        const error = new Error("The displayed release changed. Select it again.");
+        error.code = "smart_plugins_stale_offer";
+        throw error;
+      }
+    }
+    const check_target = async () => {
+      if (installed_type) {
+        return await verify_plugin_files(app2, { ...target, item_type: installed_type, version: installed_version });
+      }
+      for (const name of install_file_names) {
+        if (await adapter.exists(folder + "/" + name)) assert_existing_plugin_file(target, name);
+      }
+    };
+    if (!installed_type) await check_target();
+    const update = { ...target, item_type, version: version9 };
+    const outcome = (changed, warning2 = null) => ({
+      plugin_id,
+      item_type,
+      requested_version,
+      installed_version: version9,
+      changed,
+      enabled: plugins.enabledPlugins.has(plugin_id),
+      reload_required: plugin_reload_required(this, plugin_id, version9),
+      warning: warning2
+    });
+    if (installed_type === item_type) {
+      if (installed_version === version9) {
+        await check_target();
+        assert_current();
+        return outcome(false);
+      }
+      if (!installed_version || compare_versions(version9, installed_version) <= 0) {
+        throw new Error("Select a newer plugin release.");
+      }
+    }
+    if (!is_pro && !discover) {
+      release = await get_core_release(assert_current(), import_obsidian41.requestUrl);
+      if (release?.tag_name !== requested_version) {
+        throw new Error("The release changed. Reopen Smart Plugins before installing.");
+      }
+    }
+    const indexed = () => matches_plugin_release(plugins.manifests?.[plugin_id], update);
+    let native_error;
+    let verify_commit;
+    if (native) {
+      await check_target();
+      assert_current();
+      try {
+        const installed = await plugins.installPlugin(repo, requested_version, {
+          id: plugin_id,
+          name: plugin.item_name || plugin.name || plugin_id
+        });
+        if (installed === false) throw new Error(`Obsidian could not install ${plugin_id}.`);
+      } catch (error) {
+        native_error = error;
+      }
+    } else {
+      if (!is_pro) assert_current();
+      const files = is_pro ? await download_pro_files(this, repo, requested_version, assert_current) : await download_github_assets(release);
+      verify_commit = await commit_staged_plugin_updates({
+        adapter,
+        config_dir,
+        staged_updates: [{ update, files }],
+        assert_current
+      });
+      if (installed_type && (before.enabled || before.pending_type || plugin_is_running(app2, plugin_id))) {
+        mark_plugin_update_deferred(this, update);
+        return outcome(true);
+      }
+    }
+    let warning;
+    let invalid;
+    try {
+      const native_indexed = native && indexed();
+      if (native_error && !native_indexed) throw native_error;
+      if (!native_indexed || known.some((id) => !plugins.manifests?.[id])) {
+        warning = await refresh_plugin_manifests(this, update, known, app2);
+      }
+      if (!native && warning) return outcome(true, warning);
+      if (native) await verify_plugin_files(app2, update);
+      else await verify_commit();
+      if (!indexed()) throw new Error(`Obsidian could not confirm the installed release for ${plugin_id}.`);
+      if (native_error) warning ||= `Installed v${version9}. Obsidian reported: ${native_error.message}`;
+    } catch (error) {
+      if (error !== native_error) this.smart_plugins_recovery_required = "discovery";
+      invalid = error;
+    }
+    if (installed_type || invalid || warning) {
+      if (native) {
+        try {
+          if (!is_current_plugin_env(this, app2)) throw new Error("Reopen Smart Plugins in the current vault.");
+          await save_plugin_enabled(app2, plugin_id, before.enabled, before.enabled);
+        } catch (error) {
+          const message = "Could not confirm the saved plugin preference. " + error.message;
+          if (invalid) invalid.message += " " + message;
+          else warning = `Installed v${version9}. ${message}`;
+        }
+      }
+      if (invalid) throw invalid;
+      return outcome(true, warning);
+    }
+    known.push(plugin_id);
+    if (!native && before.enabled && !plugins.enabledPlugins.has(plugin_id)) {
+      return outcome(true, "Installed v" + version9 + ". The plugin was disabled during installation.");
+    }
+    if (plugin_is_running(app2, plugin_id) && !matches_plugin_release(plugins.plugins[plugin_id].manifest, update)) {
+      mark_plugin_update_deferred(this, update);
+      return outcome(true, "Another copy is running. Reload Obsidian to activate v" + version9 + ".");
+    }
+    try {
+      warning = await enable_plugin(app2, plugin_id, this, update, before.enabled, known);
+    } catch (error) {
+      warning = `Installed v${version9}. Activation needs attention: ${error.message}`;
+    }
+    return outcome(true, warning);
+  });
+}
+async function download_github_assets(release) {
+  const assets = install_file_names.map((name) => {
+    const matches = release.assets?.filter((asset) => asset.name === name);
+    return matches?.length === 1 ? matches[0] : null;
+  });
+  if (assets.some((asset) => !asset?.browser_download_url)) {
+    throw new Error("Failed to find necessary assets in the latest GitHub release.");
+  }
+  return await Promise.all(assets.map(async (asset) => {
+    const response = await (0, import_obsidian41.requestUrl)({ url: asset.browser_download_url, method: "GET" });
+    if (response.status !== 200 || typeof response.text !== "string") {
+      throw new Error(`Failed to download ${asset.name}.`);
+    }
+    return build_plugin_file_record(asset.name, response);
+  }));
+}
+async function download_pro_files(env, repo, version9, assert_current) {
+  const files = [];
+  for (const file of install_file_names) {
+    assert_current();
+    const response = await fetch_plugin_file(repo, get_smart_plugins_token(env), { file, version: version9 });
+    files.push(build_plugin_file_record(file, response, version9));
+  }
+  return files;
+}
+function mark_plugin_update_deferred(env, update) {
+  env.pending_plugin_installs ??= {};
+  env.pending_plugin_installs[update.plugin_id] = {
+    item_type: update.item_type,
+    version: update.version
+  };
+}
+
 // node_modules/obsidian-smart-env/src/actions/env/open_milestones.js
 function env_open_milestones() {
   if (typeof this?.open_milestones_modal !== "function") return false;
@@ -30307,6 +31614,9 @@ function env_open_milestones() {
 }
 var menus13 = {
   "env:status_bar_menu": {
+    when() {
+      return this.env.state !== "load_error" && this.env.collections.event_logs === "loaded";
+    },
     title: "Milestones",
     icon: "flag",
     order: 40
@@ -30321,6 +31631,9 @@ function env_open_notifications() {
 }
 var menus14 = {
   "env:status_bar_menu": {
+    when() {
+      return this.env.state !== "load_error" && this.env.collections.event_logs === "loaded";
+    },
     title: "Notifications",
     icon: "bell",
     order: 50
@@ -30328,8 +31641,9 @@ var menus14 = {
 };
 
 // node_modules/obsidian-smart-env/src/actions/env/open_pro_link.js
+var version2 = "1.0.4";
 function env_open_pro_link() {
-  const url = this?.is_pro ? "https://smartconnections.app/my-referrals/?utm_source=status-bar" : "https://smartconnections.app/pro-plugins/?utm_source=status-bar";
+  const url = "https://smartconnections.app/pro-plugins/?utm_source=status-bar";
   const open_url = globalThis.window?.open || globalThis.open;
   if (typeof open_url !== "function") return false;
   open_url(url, "_external");
@@ -30338,7 +31652,10 @@ function env_open_pro_link() {
 var menus15 = {
   "env:status_bar_menu": {
     title() {
-      return this.scope?.is_pro ? "Refer a friend (Give 30, Get 30)" : "Start 14-day Pro trial";
+      return "Start 14-day Pro trial";
+    },
+    when() {
+      return !this.scope?.is_pro;
     },
     icon: "hand-heart",
     order: 70
@@ -30353,7 +31670,9 @@ function env_open_status_view(params = {}) {
 }
 var commands2 = {
   "env-status-view": {
+    before_load: true,
     name: "Open Environment Status View",
+    icon: "gauge",
     register_when({ plugin, env }) {
       return plugin === env.main;
     }
@@ -30367,35 +31686,551 @@ var menus16 = {
   }
 };
 
+// node_modules/obsidian-smart-env/src/actions/env/set_smart_plugin_enabled.js
+var action_scope3 = { type: "env" };
+async function env_set_smart_plugin_enabled(params = {}) {
+  const { plugin_id, item_type, enabled } = params;
+  if (typeof enabled !== "boolean" || !["core", "pro"].includes(item_type)) {
+    throw new Error("An installed track and a boolean enabled choice are required.");
+  }
+  return await with_smart_plugin_change(this, async (app2, known) => {
+    const { plugins, vault } = app2;
+    const catalog = this._smart_plugins_catalog?.result?.catalog || default_smart_plugins_list();
+    const group = build_plugin_groups(catalog, plugins.manifests, this.pending_plugin_installs).get(plugin_id);
+    const before = get_plugin_install_state(this, plugin_id, group);
+    if (!group?.[item_type] || before.id !== plugin_id || (before.pending_type || before.type) !== item_type) {
+      throw new Error("Installed plugin changed. Reopen Smart Plugins.");
+    }
+    const version9 = before.pending_version || before.version;
+    const changed = before.enabled !== enabled;
+    let warning;
+    if (changed) {
+      const folder = vault.configDir + "/plugins/" + plugin_id;
+      const dir = before.dir || folder;
+      const release = { plugin_id, item_type, version: version9, dir, has_core_track: group.has_core_track };
+      if (enabled || before.pending_type) {
+        if (before.pending_type && dir !== folder) throw new Error("Pending plugin folder changed. Reopen Smart Plugins.");
+        await verify_plugin_files(app2, release, enabled);
+        if (!is_plugin_selection_current(this, plugin_id, group, before, app2)) {
+          throw new Error("Installed plugin changed. Reopen Smart Plugins.");
+        }
+      }
+      if (!enabled || before.pending_type || this.plugin_states?.[plugin_id] === "deferred") {
+        await save_plugin_enabled(app2, plugin_id, enabled);
+      } else {
+        warning = await enable_plugin(app2, plugin_id, this, release, before.enabled, known);
+      }
+    }
+    const reload_required = plugin_reload_required(this, plugin_id, version9);
+    return { plugin_id, item_type, enabled: plugins.enabledPlugins.has(plugin_id), changed, reload_required, ...warning && { warning } };
+  });
+}
+
+// node_modules/obsidian-smart-env/src/utils/collection_tool_action_schemas.js
+var collection_tool_action_schemas = {
+  limit: {
+    type: "integer",
+    minimum: 1,
+    description: "Maximum number of ranked results requested from the retrieval strategy."
+  },
+  results_collection_key: {
+    type: "string",
+    enum: ["smart_sources", "smart_blocks"],
+    description: "Candidate collection to search: smart_sources for note-level results or smart_blocks for block-level results. Uses the configured collection when omitted."
+  },
+  filter: {
+    type: "object",
+    description: "Optional key filters for candidate result items. String comparisons are case-sensitive. Smart Sources and Smart Blocks also support frontmatter filters.",
+    properties: {
+      exclude_key: {
+        type: "string",
+        minLength: 1,
+        description: "Exclude the item with this exact key."
+      },
+      exclude_keys: {
+        type: "array",
+        description: "Exclude items with any of these exact keys.",
+        items: {
+          type: "string",
+          minLength: 1
+        }
+      },
+      exclude_key_starts_with: {
+        type: "string",
+        minLength: 1,
+        description: "Exclude items whose keys start with this value."
+      },
+      exclude_key_starts_with_any: {
+        type: "array",
+        description: "Exclude items whose keys start with any of these values.",
+        items: {
+          type: "string",
+          minLength: 1
+        }
+      },
+      exclude_key_includes: {
+        type: "string",
+        minLength: 1,
+        description: "Exclude items whose keys contain this value."
+      },
+      exclude_key_includes_any: {
+        type: "array",
+        description: "Exclude items whose keys contain any of these values.",
+        items: {
+          type: "string",
+          minLength: 1
+        }
+      },
+      exclude_key_ends_with: {
+        type: "string",
+        minLength: 1,
+        description: "Exclude items whose keys end with this value."
+      },
+      exclude_key_ends_with_any: {
+        type: "array",
+        description: "Exclude items whose keys end with any of these values.",
+        items: {
+          type: "string",
+          minLength: 1
+        }
+      },
+      key_ends_with: {
+        type: "string",
+        minLength: 1,
+        description: "Include only items whose keys end with this value."
+      },
+      key_starts_with: {
+        type: "string",
+        minLength: 1,
+        description: "Include only items whose keys start with this value."
+      },
+      key_starts_with_any: {
+        type: "array",
+        description: "Include only items whose keys start with any of these values.",
+        items: {
+          type: "string",
+          minLength: 1
+        }
+      },
+      key_includes: {
+        type: "string",
+        minLength: 1,
+        description: "Include only items whose keys contain this value."
+      },
+      key_includes_any: {
+        type: "array",
+        description: "Include only items whose keys contain any of these values.",
+        items: {
+          type: "string",
+          minLength: 1
+        }
+      },
+      frontmatter: {
+        type: "object",
+        description: "Filter Smart Sources by their frontmatter, or Smart Blocks by their source frontmatter. Use lowercase key and value strings.",
+        properties: {
+          include: {
+            type: "array",
+            description: "Include only items matching at least one entry.",
+            items: {
+              type: "object",
+              properties: {
+                key: {
+                  type: "string",
+                  minLength: 1,
+                  description: "Lowercase frontmatter key to match."
+                },
+                value: {
+                  type: ["string", "null"],
+                  description: "Optional lowercase exact value. Omit or use null to match any value for the key."
+                }
+              },
+              required: ["key"],
+              additionalProperties: false
+            }
+          },
+          exclude: {
+            type: "array",
+            description: "Exclude items matching any entry.",
+            items: {
+              type: "object",
+              properties: {
+                key: {
+                  type: "string",
+                  minLength: 1,
+                  description: "Lowercase frontmatter key to match."
+                },
+                value: {
+                  type: ["string", "null"],
+                  description: "Optional lowercase exact value. Omit or use null to match any value for the key."
+                }
+              },
+              required: ["key"],
+              additionalProperties: false
+            }
+          }
+        },
+        additionalProperties: false
+      }
+    },
+    additionalProperties: false
+  }
+};
+
 // node_modules/obsidian-smart-env/src/actions/lookup-list/get_results.js
+var version3 = "3.1.6";
 async function lookup_list_get_results(params = {}) {
-  const action_key = this.settings?.get_results_action_key;
-  if (action_key && action_key !== "lookup_list_get_results") {
-    const selected_action = this.actions?.[action_key];
-    if (typeof selected_action === "function") {
-      return await selected_action.call(this, params);
+  const { query, hypothetical_document, ...retrieval_params } = normalize_lookup_params(params, this.env);
+  const limit = retrieval_params.limit || this.settings.results_limit || 20;
+  const pass_params = { ...retrieval_params, limit };
+  const query_results = query === void 0 ? null : await this.get_results({
+    ...pass_params,
+    query,
+    embed_request: { embed_input: query, purpose: "query" }
+  });
+  if (!hypothetical_document) return query_results;
+  try {
+    const { path, content } = hypothetical_document;
+    let item;
+    if (retrieval_params.results_collection_key === "smart_sources") {
+      item = new this.env.smart_sources.item_type(this.env, { path });
+    } else {
+      const source_path = path.slice(0, path.indexOf("#"));
+      const source = new this.env.smart_sources.item_type(this.env, { path: source_path });
+      item = new this.env.smart_blocks.item_type(this.env, { key: path });
+      item._source_override = source;
+    }
+    const embed_input = await item.get_embed_input(content);
+    if (!embed_input.trim()) return query_results || [];
+    const document_results = await this.get_results({
+      ...pass_params,
+      ...query === void 0 ? {} : { query },
+      embed_request: { embed_input, purpose: "document" }
+    });
+    return query_results === null ? document_results : combine_lookup_results(query_results, document_results, limit);
+  } catch (error) {
+    if (query_results === null) throw error;
+    this.emit_warning_event("lookup:hyde_fallback", {
+      message: "Document lookup failed. Using query results instead.",
+      query,
+      error: String(error),
+      event_source: "lookup_list_get_results"
+    });
+    return query_results;
+  }
+}
+function combine_lookup_results(query_results, document_results, limit) {
+  const results_by_key = /* @__PURE__ */ new Map();
+  for (const results of [query_results, document_results]) {
+    for (const result of results) {
+      const existing_result = results_by_key.get(result.item.key);
+      if (existing_result) existing_result.score += result.score;
+      else results_by_key.set(result.item.key, { ...result });
     }
   }
-  return await this.get_results(params);
+  return Array.from(results_by_key.values()).sort((a, b) => b.score - a.score).slice(0, limit);
 }
-var display_name4 = "Semantic search";
+var display_name4 = "Smart Lookup";
+var display_description4 = "Searches using a query, a caller-provided hypothetical document, or both. No chat model is called.";
+var input_schema = {
+  type: "object",
+  properties: {
+    query: {
+      type: "string",
+      minLength: 1,
+      pattern: "^[\\s\\S]*\\S[\\s\\S]*$",
+      description: "Original search intent, embedded with query semantics."
+    },
+    hypothetical_document: {
+      type: "object",
+      description: "Caller-provided item embedded with canonical source/block formatting and document semantics. Its path is a representation hint, never a filter or source evidence. When a query is also supplied, the two result sets are combined when both passes succeed.",
+      properties: {
+        path: {
+          type: "string",
+          minLength: 1,
+          pattern: "^[\\s\\S]*\\S[\\s\\S]*$",
+          description: "Hypothetical source path or block key. Block keys include #, with a trailing # for the root block."
+        },
+        content: {
+          type: "string",
+          minLength: 1,
+          pattern: "^[\\s\\S]*\\S[\\s\\S]*$",
+          description: "Hypothetical source or block content."
+        }
+      },
+      required: ["path", "content"],
+      additionalProperties: false
+    },
+    ...collection_tool_action_schemas
+  },
+  anyOf: [{ required: ["query"] }, { required: ["hypothetical_document"] }],
+  additionalProperties: false
+};
+var output_schema = null;
+var action_scope4 = {
+  type: "item",
+  collection_key: "lookup_lists",
+  item_arg: "key"
+};
+var tool = {
+  name: "smart_lookup",
+  description: "Use for semantic discovery when the request is expressed as a topic, question, or concept and no exact source or block key is known. Accepts query, hypothetical_document, or both. If document retrieval fails after query retrieval succeeds, query-only results are returned. Returns ranked keys, scores, and optional content without calling a chat model. Do not use to read a known key or find items related to a known source; use smart_read or smart_connections_list.",
+  when({ env }) {
+    return Boolean(env.lookup_lists && env.smart_sources);
+  },
+  input_schema: {
+    ...input_schema,
+    properties: {
+      ...input_schema.properties,
+      include_content: {
+        type: "boolean",
+        description: "Include the text content of each returned item."
+      }
+    }
+  },
+  project_request: project_lookup_list_request,
+  effects: {
+    read_only: true,
+    destructive: false,
+    idempotent: true,
+    open_world: false
+  },
+  project_result: project_lookup_list_result,
+  output_schema: {
+    type: "object",
+    properties: {
+      ok: { type: "boolean" },
+      key: { type: "string" },
+      query: { type: "string" },
+      total: { type: "integer" },
+      results: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            key: { type: "string" },
+            collection_key: { type: "string" },
+            score: { type: ["number", "null"] },
+            content: {
+              type: "string",
+              description: "Item text when include_content is true."
+            }
+          },
+          required: ["key", "collection_key", "score"],
+          additionalProperties: false
+        }
+      }
+    },
+    required: ["ok", "key", "total", "results"],
+    additionalProperties: false
+  }
+};
+function project_lookup_list_request(request, { env }) {
+  const params = normalize_lookup_params(request, env);
+  return {
+    scope: env.lookup_lists.new_lookup_list(params),
+    params
+  };
+}
+function normalize_lookup_params(params, env) {
+  const query = params.query;
+  if (query !== void 0 && (typeof query !== "string" || !query.trim())) {
+    throw new Error("query must be a non-empty string.");
+  }
+  if (query === void 0 && params.hypothetical_document === void 0) {
+    throw new Error("Provide query or hypothetical_document.");
+  }
+  if (params.limit !== void 0 && (!Number.isInteger(params.limit) || params.limit < 1)) {
+    throw new Error("limit must be a positive integer.");
+  }
+  if (params.results_collection_key !== void 0 && !["smart_sources", "smart_blocks"].includes(params.results_collection_key)) {
+    throw new Error("Invalid results_collection_key.");
+  }
+  const results_collection_key = env[params.results_collection_key] ? params.results_collection_key : env.lookup_lists.results_collection_key;
+  if (!env[results_collection_key]) throw new Error("Lookup result collection is unavailable.");
+  let hypothetical_document;
+  if (params.hypothetical_document !== void 0) {
+    const { path, content } = params.hypothetical_document || {};
+    if (typeof path !== "string" || !path.trim()) {
+      throw new Error("hypothetical_document.path is required.");
+    }
+    if (typeof content !== "string" || !content.trim()) {
+      throw new Error("hypothetical_document.content is required.");
+    }
+    if (Object.keys(params.hypothetical_document).some((key) => key !== "path" && key !== "content")) {
+      throw new Error("hypothetical_document accepts only path and content.");
+    }
+    const normalized_path = path.trim();
+    if (results_collection_key === "smart_sources" && normalized_path.includes("#")) {
+      throw new Error("hypothetical_document.path must be a source path for smart_sources.");
+    }
+    if (results_collection_key === "smart_blocks" && normalized_path.indexOf("#") <= 0) {
+      throw new Error("hypothetical_document.path must be a block key for smart_blocks.");
+    }
+    hypothetical_document = { path: normalized_path, content };
+  }
+  return {
+    ...query === void 0 ? {} : { query: query.trim() },
+    ...hypothetical_document ? { hypothetical_document } : {},
+    results_collection_key,
+    ...params.limit === void 0 ? {} : { limit: params.limit },
+    ...params.filter ? { filter: params.filter } : {}
+  };
+}
+async function project_lookup_list_result(raw_result, {
+  scope,
+  request,
+  params
+}) {
+  if (!Array.isArray(raw_result)) {
+    throw new TypeError("Lookup List results must be an array.");
+  }
+  const key = to_trimmed_string4(scope?.key) || to_trimmed_string4(scope?.data?.key);
+  if (!key) throw new TypeError("Lookup List scope is missing its key.");
+  const query = to_trimmed_string4(scope?.data?.query) || to_trimmed_string4(params?.query);
+  const include_content = request?.include_content === true;
+  const results = await Promise.all(
+    raw_result.map((result, result_i) => {
+      return to_result(result, result_i, {
+        include_content
+      });
+    })
+  );
+  return {
+    ok: true,
+    key,
+    ...query ? { query } : {},
+    total: results.length,
+    results
+  };
+}
+async function to_result(result, result_i, {
+  include_content = false
+} = {}) {
+  const item = result?.item;
+  const key = to_trimmed_string4(item?.key) || to_trimmed_string4(item?.data?.key) || to_trimmed_string4(item?.path);
+  if (!key) {
+    throw new TypeError(
+      `Lookup List result ${result_i} is missing an item key.`
+    );
+  }
+  const collection_key = to_trimmed_string4(item?.collection_key) || to_trimmed_string4(item?.collection?.collection_key);
+  if (!collection_key) {
+    throw new TypeError(
+      `Lookup List result ${result_i} is missing a collection key.`
+    );
+  }
+  const projected_result = {
+    key,
+    collection_key,
+    score: Number.isFinite(result?.score) ? result.score : null
+  };
+  if (!include_content) {
+    return projected_result;
+  }
+  return {
+    ...projected_result,
+    content: await read_result_content(item, result_i)
+  };
+}
+async function read_result_content(item, result_i) {
+  if (typeof item?.read !== "function") {
+    throw new TypeError(
+      `Lookup List result ${result_i} cannot provide content.`
+    );
+  }
+  const content = await item.read();
+  if (content === null || content === void 0) {
+    return "";
+  }
+  return typeof content === "string" ? content : JSON.stringify(content, null, 2);
+}
+function to_trimmed_string4(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+// node_modules/obsidian-smart-env/src/actions/lookup-list/get_results_hyde.js
+async function lookup_list_get_results_hyde(params = {}) {
+  if (params.hypothetical_document === void 0 || params.query !== void 0) {
+    throw new Error("smart_lookup_hyde requires hypothetical_document and does not accept query.");
+  }
+  return await this.actions.lookup_list_get_results(params);
+}
+var display_name5 = "Document Smart Lookup";
+var display_description5 = "Retrieve using a caller-provided hypothetical_document with canonical source/block formatting and document embeddings. This tool does not accept query. No chat model is called.";
+var { query: _query, ...properties } = input_schema.properties;
+var input_schema2 = {
+  type: "object",
+  properties: {
+    ...properties,
+    hypothetical_document: {
+      ...properties.hypothetical_document,
+      description: "Caller-provided item embedded with canonical source/block formatting and document semantics. Its path is a representation hint, never a filter or source evidence. This tool does not accept query."
+    }
+  },
+  required: ["hypothetical_document"],
+  additionalProperties: false
+};
+var tool2 = {
+  ...tool,
+  name: "smart_lookup_hyde",
+  description: display_description5,
+  input_schema: {
+    ...input_schema2,
+    properties: {
+      ...input_schema2.properties,
+      include_content: tool.input_schema.properties.include_content
+    }
+  }
+};
+
+// node_modules/obsidian-smart-env/src/actions/lookup-list/get_results_query.js
+async function lookup_list_get_results_query(params = {}) {
+  if (params.query === void 0 || params.hypothetical_document !== void 0) {
+    throw new Error("smart_lookup_query requires query and does not accept hypothetical_document.");
+  }
+  return await this.actions.lookup_list_get_results(params);
+}
+var display_name6 = "Query Smart Lookup";
+var display_description6 = "Query-purpose semantic retrieval only. No hypothetical document or chat model is used.";
+var { hypothetical_document: _hypothetical_document, ...properties2 } = input_schema.properties;
+var input_schema3 = {
+  type: "object",
+  properties: properties2,
+  required: ["query"],
+  additionalProperties: false
+};
+var tool3 = {
+  ...tool,
+  name: "smart_lookup_query",
+  description: display_description6,
+  input_schema: {
+    ...input_schema3,
+    properties: {
+      ...properties2,
+      include_content: tool.input_schema.properties.include_content
+    }
+  }
+};
 
 // node_modules/obsidian-smart-env/src/actions/lookup-list/pre_process.js
 async function pre_process(params) {
   const query = params.query;
-  if (!query || typeof query !== "string" || query.trim().length === 0) {
+  if (params.embed_request === void 0 && (typeof query !== "string" || !query.trim())) {
     throw new Error("Invalid or empty query provided to lookup list.");
   }
-  const embed_model = this.env.smart_sources.embed_model;
+  const embed_model = this.env.smart_sources?.embed_model;
   if (!embed_model) {
     throw new Error("No embed model available in environment for lookup list.");
   }
-  const embedding = await embed_model.embed({
-    embed_input: query,
-    purpose: "query"
-  });
+  const embed_request = params.embed_request === void 0 ? { embed_input: query, purpose: "query" } : params.embed_request;
+  if (!embed_request || typeof embed_request.embed_input !== "string" || !embed_request.embed_input.trim() || !["query", "document"].includes(embed_request.purpose)) {
+    throw new Error("Invalid embed_request provided to lookup list.");
+  }
+  const embedding = await embed_model.embed(embed_request);
   params.to_item = { ...embedding };
-  if (!params.score_algo_key) params.score_algo_key = "similarity";
+  params.score_algo_key = "similarity";
+  params.score_settings = {};
   return params;
 }
 
@@ -30405,100 +32240,59 @@ function plugin_open_release_notes(params = {}) {
 }
 var commands3 = {
   "release-notes": {
+    before_load: true,
     name: "Open: Release Notes",
+    icon: "file-text",
     register_when({ plugin }) {
       const has_release_notes_view = !!plugin.ReleaseNotesView;
       return has_release_notes_view;
     },
     params({ plugin }) {
       return { plugin };
-    },
-    get_scope({ env }) {
-      return env;
     }
   }
 };
 
 // node_modules/obsidian-smart-env/src/actions/similarity.js
 function similarity(params) {
-  if (!this.vec) return { score: null, error: `Missing this.vec for ${this.key}` };
-  if (!params.to_item?.vec) return { score: null, error: "Missing params.to_item.vec" };
-  return {
-    score: cos_sim(this.vec || [], params.to_item.vec || [])
-  };
+  const embeddings = this.collection?.embeddings;
+  const cosine_similarity = typeof embeddings?.cosine_similarity === "function" ? embeddings.cosine_similarity : Embeddings.prototype.cosine_similarity;
+  try {
+    return { score: cosine_similarity.call(embeddings, this, params?.to_item) };
+  } catch (error) {
+    if (error?.code === "MISSING_FROM_VECTOR") {
+      return { score: null, error: `Missing this.vec for ${this.key}` };
+    }
+    if (error?.code === "MISSING_TO_VECTOR") {
+      return { score: null, error: "Missing params.to_item.vec" };
+    }
+    throw error;
+  }
 }
 similarity.action_type = "score";
-var display_name5 = "Cosine Similarity";
-var display_description4 = "Ranks by cosine similarity between the current note and candidates.";
+var display_name7 = "Cosine Similarity";
+var display_description7 = "Ranks by cosine similarity between the current note and candidates.";
 var settings_config9 = {
   similarity_algo_description: {
     group: "Score algorithm",
     type: "html",
-    name: `${display_name5} algorithm`,
-    value: `${display_description4}`
+    name: `${display_name7} algorithm`,
+    value: `${display_description7}`
   }
 };
+var version4 = "3.0.1";
 
-// node_modules/obsidian-smart-env/src/actions/smart-block/read.js
-async function smart_block_read(params = {}) {
-  if (typeof this.read !== "function") {
-    throw new Error("Unable to read Smart Block.");
-  }
-  const result = await this.read(params);
-  if (result === null || result === void 0) return "";
-  return typeof result === "string" ? result : JSON.stringify(result, null, 2);
-}
-var display_name6 = "Read Smart Block";
-var display_description5 = "Returns the text for a Smart Block key.";
-var input_schema = {
-  type: "object",
-  properties: {
-    key: {
-      type: "string",
-      minLength: 1,
-      description: "Smart Block key."
-    }
-  },
-  required: ["key"],
-  additionalProperties: false
-};
-var output_schema = {
-  type: "string"
-};
-var action_scope2 = {
-  type: "item",
-  collection_key: "smart_blocks",
-  item_arg: "key"
-};
-var tool = {
-  name: "smart_block_read",
-  when({ env }) {
-    return Boolean(env.smart_blocks);
-  },
-  effects: {
-    read_only: true,
-    destructive: false,
-    idempotent: true
-  }
-};
-
-// node_modules/obsidian-smart-env/src/actions/source/get_embed_input/base.js
-var display_name7 = "Get Base source embed input";
-async function source_get_embed_input_base() {
+// node_modules/obsidian-smart-env/src/actions/source/base/get_embed_input.js
+var display_name8 = "Get Base source embed input";
+async function source_base_get_embed_input() {
   this._embed_input = "";
   return "";
 }
 
-// node_modules/obsidian-smart-env/src/actions/source/get_embed_input/canvas.js
-var display_name8 = "Get Canvas source embed input";
-async function source_get_embed_input_canvas(params = {}) {
-  return await source_get_embed_input_markdown.call(this, params);
-}
-
-// node_modules/obsidian-smart-env/src/actions/source/get_embed_input/rendered.js
-var display_name9 = "Get rendered source embed input";
-async function source_get_embed_input_rendered(params = {}) {
-  return await source_get_embed_input_markdown.call(this, params);
+// node_modules/obsidian-smart-env/src/actions/source/canvas/get_embed_input.js
+var display_name9 = "Get Canvas source embed input";
+async function source_canvas_get_embed_input(params = {}) {
+  return await this.actions.source_markdown_get_embed_input(params);
 }
 
 // node_modules/obsidian-smart-env/src/actions/source/open.js
@@ -30517,6 +32311,12 @@ var menus17 = {
   }
 };
 
+// node_modules/obsidian-smart-env/src/actions/source/rendered/get_embed_input.js
+var display_name10 = "Get rendered source embed input";
+async function source_rendered_get_embed_input(params = {}) {
+  return await this.actions.source_markdown_get_embed_input(params);
+}
+
 // node_modules/obsidian-smart-env/smart_env.config.js
 var smart_env_config = {
   collections: {
@@ -30528,8 +32328,8 @@ var smart_env_config = {
     smart_sources: smart_sources_default
   },
   items: {
-    embedding_model: { class: EmbeddingModel, version: "1.0.3" },
-    lookup_list: { class: LookupList, version: "1.0.3" },
+    embedding_model: { class: EmbeddingModel, version: "1.0.5" },
+    lookup_list: { class: LookupList, version: "1.0.5" },
     smart_block: { class: SmartBlock2, version: 2 },
     smart_context: { class: SmartContext2, version: "2.1.1" },
     smart_source: { class: SmartSource2, version: 2 }
@@ -30538,65 +32338,68 @@ var smart_env_config = {
     embeddings: embeddings_default
   },
   components: {
-    context_item_leaf: { render, version: "1.0.3" },
-    default_notification: { render: render2, version: "1.0.3" },
-    env_stats: { render: render3, version: "1.0.3" },
-    env_status: { render: render4, version: "1.0.3" },
-    lean_coffee_callout: { render: render5, version: "1.0.3" },
-    milestone_notification: { render: render6, version: "1.0.3" },
-    milestones: { render: render7, version: "1.0.3" },
-    notifications_feed: { render: render8, version: "1.0.3" },
-    settings_env_model: { render: render9, version: "1.0.3" },
-    settings_env_model_type: { render: render10, version: "1.0.3" },
-    settings_env_models: { render: render11, version: "1.0.3" },
-    settings_env_sources: { render: render12, version: "1.0.3" },
-    settings_model_actions: { render: render13, version: "1.0.3" },
-    settings_smart_env: { render: render14, version: "1.0.3" },
-    smart_context_actions: { render: render15, version: "1.0.3" },
-    smart_context_item: { render: render16, version: "1.0.3" },
-    smart_context_meta: { render: render17, version: "1.0.3" },
-    smart_context_tree: { render: render18, version: "1.0.3" },
-    smart_plugins_list: { render: render19, version: "1.0.3" },
-    smart_plugins_list_item: { render: render20, version: "1.0.3" },
-    smart_plugins_login: { render: render21, version: "1.0.3" },
-    smart_plugins_referral: { render: render22, version: "1.0.3" },
-    source_inspector: { render: render23, version: "1.0.3" },
-    status_bar: { render: render24, version: "1.0.3" },
-    suggest_display_right: { render: render25, version: "1.0.3" },
-    supporter_callout: { render: render26, version: "1.0.3" },
-    user_agreement_callout: { render: render27, version: "1.0.3" }
+    context_item_leaf: { render, version: "1.0.5" },
+    default_notification: { render: render2, version: "1.0.5" },
+    env_stats: { render: render3, version: "1.0.5" },
+    env_status: { render: render4, version: "1.0.5" },
+    lean_coffee_callout: { render: render5, version: "1.0.5" },
+    milestone_notification: { render: render6, version: "1.0.5" },
+    milestones: { render: render7, version: "1.0.5" },
+    notifications_feed: { render: render8, version: "1.0.5" },
+    settings_env_model: { render: render9, version: "1.0.5" },
+    settings_env_model_type: { render: render10, version: "1.0.5" },
+    settings_env_models: { render: render11, version: "1.0.5" },
+    settings_env_sources: { render: render12, version: "1.0.5" },
+    settings_model_actions: { render: render13, version: "1.0.5" },
+    settings_smart_env: { render: render14, version: "1.0.5" },
+    smart_context_actions: { render: render15, version: "1.0.5" },
+    smart_context_item: { render: render16, version: "1.0.5" },
+    smart_context_meta: { render: render17, version: "1.0.5" },
+    smart_context_tree: { render: render18, version: "1.0.5" },
+    smart_plugins_list: { render: render19, version: "1.0.5" },
+    smart_plugins_list_item: { render: render20, version: "1.0.5" },
+    smart_plugins_login: { render: render21, version: "1.0.5" },
+    smart_plugins_onboarding: { render: render22, version: "1.0.5" },
+    source_inspector: { render: render23, version: "1.0.5" },
+    status_bar: { render: render24, version: "1.0.5" },
+    suggest_display_right: { render: render25, version: "1.0.5" },
+    supporter_callout: { render: render26, version: "1.0.5" },
+    user_agreement_callout: { render: render27, version: "1.0.5" }
   },
   actions: {
-    context_add_items: { action: context_add_items, version: "1.0.3" },
-    context_clear_context: { action: context_clear_context, menus: menus3, version: "1.0.3" },
-    context_copy_link_tree: { action: context_copy_link_tree, menus: menus4, version: "1.0.3" },
-    context_copy_text_to_clipboard: { action: context_copy_text_to_clipboard, menus: menus5, version: "1.0.3" },
-    context_copy_to_clipboard: { action: copy_to_clipboard2, version: "1.0.3" },
-    context_item_merge_template: { action: merge_template, settings_config: settings_config7, default_settings: default_settings2, version: "1.0.3" },
-    context_item_open: { action: context_item_open, menus: menus6, version: "1.0.3" },
-    context_item_remove: { action: context_item_remove, menus: menus7, version: "1.0.3" },
-    context_merge_template: { action: merge_template2, settings_config: settings_config8, default_settings: default_settings3, version: "1.0.3" },
-    context_suggest_blocks: { action: context_suggest_blocks, display_name, display_description, menus: menus8, version: "1.0.3" },
+    context_add_items: { action: context_add_items, version: "1.0.5" },
+    context_clear_context: { action: context_clear_context, menus: menus3, version: "1.0.5" },
+    context_copy_link_tree: { action: context_copy_link_tree, menus: menus4, version: "1.0.5" },
+    context_copy_text_to_clipboard: { action: context_copy_text_to_clipboard, menus: menus5, version: "1.0.5" },
+    context_copy_to_clipboard: { action: copy_to_clipboard2, version: "1.0.5" },
+    context_item_merge_template: { action: merge_template, settings_config: settings_config7, default_settings: default_settings2, version: "1.0.5" },
+    context_item_open: { action: context_item_open, menus: menus6, version: "1.0.5" },
+    context_item_remove: { action: context_item_remove, menus: menus7, version: "1.0.5" },
+    context_merge_template: { action: merge_template2, settings_config: settings_config8, default_settings: default_settings3, version: "1.0.5" },
+    context_suggest_blocks: { action: context_suggest_blocks, display_name, display_description, menus: menus8, version: "1.0.5" },
     context_suggest_contexts: { action: context_suggest_contexts, display_name: display_name2, display_description: display_description2, menus: menus9, version },
-    context_suggest_sources: { action: context_suggest_sources, display_name: display_name3, display_description: display_description3, menus: menus10, version: "1.0.3" },
-    env_browse_smart_plugins: { action: env_browse_smart_plugins, commands, menus: menus11, version: "1.0.3" },
-    env_export_data: { action: env_export_data, menus: menus12, version: "1.0.3" },
-    env_get_embedding_vector_memory_usage: { action: env_get_embedding_vector_memory_usage, action_scope, version: "1.0.3" },
-    env_inspect_active_note: { action: env_inspect_active_note, menus: menus2, version: "1.0.3" },
-    env_open_milestones: { action: env_open_milestones, menus: menus13, version: "1.0.3" },
-    env_open_notifications: { action: env_open_notifications, menus: menus14, version: "1.0.3" },
-    env_open_pro_link: { action: env_open_pro_link, menus: menus15, version: "1.0.3" },
-    env_open_status_view: { action: env_open_status_view, commands: commands2, menus: menus16, version: "1.0.3" },
-    env_show_stats: { action: env_show_stats, menus, version: "1.0.3" },
-    lookup_list_get_results: { action: lookup_list_get_results, display_name: display_name4, version: "1.0.3" },
-    lookup_list_pre_process: { action: pre_process, pre_process, version: "1.0.3" },
-    plugin_open_release_notes: { action: plugin_open_release_notes, commands: commands3, version: "1.0.3" },
-    similarity: { action: similarity, settings_config: settings_config9, display_name: display_name5, display_description: display_description4, version: "1.0.3" },
-    smart_block_read: { action: smart_block_read, display_name: display_name6, display_description: display_description5, action_scope: action_scope2, tool, input_schema, output_schema, version: "1.0.3" },
-    source_get_embed_input_base: { action: source_get_embed_input_base, display_name: display_name7, version: "1.0.3" },
-    source_get_embed_input_canvas: { action: source_get_embed_input_canvas, display_name: display_name8, version: "1.0.3" },
-    source_get_embed_input_rendered: { action: source_get_embed_input_rendered, display_name: display_name9, version: "1.0.3" },
-    source_open: { action: source_open, menus: menus17, version: "1.0.3" }
+    context_suggest_sources: { action: context_suggest_sources, display_name: display_name3, display_description: display_description3, menus: menus10, version: "1.0.5" },
+    env_browse_smart_plugins: { action: env_browse_smart_plugins, commands, menus: menus11, version: "1.0.5" },
+    env_export_data: { action: env_export_data, menus: menus12, version: "1.0.5" },
+    env_get_embedding_vector_memory_usage: { action: env_get_embedding_vector_memory_usage, action_scope, version: "1.0.5" },
+    env_inspect_active_note: { action: env_inspect_active_note, menus: menus2, version: "1.0.5" },
+    env_install_smart_plugin: { action: env_install_smart_plugin, action_scope: action_scope2, version: "1.0.5" },
+    env_open_milestones: { action: env_open_milestones, menus: menus13, version: "1.0.5" },
+    env_open_notifications: { action: env_open_notifications, menus: menus14, version: "1.0.5" },
+    env_open_pro_link: { action: env_open_pro_link, menus: menus15, version: version2 },
+    env_open_status_view: { action: env_open_status_view, commands: commands2, menus: menus16, version: "1.0.5" },
+    env_set_smart_plugin_enabled: { action: env_set_smart_plugin_enabled, action_scope: action_scope3, version: "1.0.5" },
+    env_show_stats: { action: env_show_stats, menus, version: "1.0.5" },
+    lookup_list_get_results: { action: lookup_list_get_results, display_name: display_name4, display_description: display_description4, action_scope: action_scope4, tool, input_schema, output_schema, version: version3 },
+    lookup_list_get_results_hyde: { action: lookup_list_get_results_hyde, display_name: display_name5, display_description: display_description5, action_scope: action_scope4, tool: tool2, input_schema: input_schema2, output_schema, version: version3 },
+    lookup_list_get_results_query: { action: lookup_list_get_results_query, display_name: display_name6, display_description: display_description6, action_scope: action_scope4, tool: tool3, input_schema: input_schema3, output_schema, version: version3 },
+    lookup_list_pre_process: { action: pre_process, pre_process, version: version3 },
+    plugin_open_release_notes: { action: plugin_open_release_notes, commands: commands3, version: "1.0.5" },
+    similarity: { action: similarity, settings_config: settings_config9, display_name: display_name7, display_description: display_description7, version: version4 },
+    source_base_get_embed_input: { action: source_base_get_embed_input, display_name: display_name8, version: "1.0.5" },
+    source_canvas_get_embed_input: { action: source_canvas_get_embed_input, display_name: display_name9, version: "1.0.5" },
+    source_open: { action: source_open, menus: menus17, version: "1.0.5" },
+    source_rendered_get_embed_input: { action: source_rendered_get_embed_input, display_name: display_name10, version: "1.0.5" }
   }
 };
 
@@ -30622,7 +32425,6 @@ var smart_env_config2 = {
   collections: {
     context_items: context_items_default,
     event_logs: event_logs_default2,
-    smart_components: smart_components_default2,
     smart_sources: {
       collection_key: "smart_sources",
       class: SmartSources2,
@@ -30693,7 +32495,7 @@ smart_env_config2.items.smart_source.actions = {
 var default_config_default = smart_env_config2;
 
 // node_modules/obsidian-smart-env/utils/add_icons.js
-var import_obsidian41 = require("obsidian");
+var import_obsidian44 = require("obsidian");
 var svg_wrap_24 = (inner_svg) => {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${inner_svg}</svg>`;
 };
@@ -30726,7 +32528,7 @@ var smart_inline_connections_svg = svg_wrap_24(`
   <circle cx="18" cy="12" r="1.2" fill="currentColor" stroke="none"></circle>
 `);
 function add_smart_chat_icon() {
-  (0, import_obsidian41.addIcon)("smart-chat", `<defs>
+  (0, import_obsidian44.addIcon)("smart-chat", `<defs>
   <symbol id="smart-chat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round">
     <path d="M2 4c0-1.1.9-2 2-2h16c1.1 0 2 .9 2 2v11c0 1.1-.9 2-2 2h-8l-5 4v-4H4c-1.1 0-2-.9-2-2Z" stroke-width="2"></path>
     <path d="M7 8c.5.3 1.3.3 1.8 0" stroke-width="2"></path>
@@ -30737,7 +32539,7 @@ function add_smart_chat_icon() {
 <use href="#smart-chat-icon" />`);
 }
 function add_smart_connections_icon() {
-  (0, import_obsidian41.addIcon)("smart-connections", `<path d="M44.9,9.18 L75.51,29.59 L75.51,50 L44.9,90.82" stroke="currentColor" stroke-width="4.08" fill="none"/>
+  (0, import_obsidian44.addIcon)("smart-connections", `<path d="M44.9,9.18 L75.51,29.59 L75.51,50 L44.9,90.82" stroke="currentColor" stroke-width="4.08" fill="none"/>
     <path d="M24.49,39.8 L50,60.2" stroke="currentColor" stroke-width="5.1" fill="none"/>
     <circle cx="44.9" cy="9.18" r="9.18" fill="currentColor"/>
     <circle cx="75.51" cy="29.59" r="9.18" fill="currentColor"/>
@@ -30746,7 +32548,7 @@ function add_smart_connections_icon() {
     <circle cx="24.49" cy="39.8" r="9.18" fill="currentColor"/>`);
 }
 function add_smart_lookup_icon() {
-  (0, import_obsidian41.addIcon)("smart-lookup", `<defs>
+  (0, import_obsidian44.addIcon)("smart-lookup", `<defs>
   <clipPath id="sc-in-search-clip" clipPathUnits="userSpaceOnUse">
     <circle cx="10.9" cy="10.9" r="8.8"></circle>
   </clipPath>
@@ -30767,16 +32569,16 @@ function add_smart_lookup_icon() {
 <use href="#smart-lookup-icon" />`);
 }
 function add_smart_copy_context_icon() {
-  (0, import_obsidian41.addIcon)("smart-copy-note", smart_copy_note_svg);
+  (0, import_obsidian44.addIcon)("smart-copy-note", smart_copy_note_svg);
 }
 function add_smart_copy_media_icon() {
-  (0, import_obsidian41.addIcon)("smart-copy-media", smart_copy_media_svg);
+  (0, import_obsidian44.addIcon)("smart-copy-media", smart_copy_media_svg);
 }
 function add_smart_context_icon() {
-  (0, import_obsidian41.addIcon)("smart-context-builder", smart_context_builder_svg);
+  (0, import_obsidian44.addIcon)("smart-context-builder", smart_context_builder_svg);
 }
 function add_inline_connections_icon() {
-  (0, import_obsidian41.addIcon)("smart-inline-connections", smart_inline_connections_svg);
+  (0, import_obsidian44.addIcon)("smart-inline-connections", smart_inline_connections_svg);
 }
 var smart_footer_connections_svg = svg_wrap_24(`
   <path d="M2.72 5.04h18.56"></path>
@@ -30786,10 +32588,10 @@ var smart_footer_connections_svg = svg_wrap_24(`
   <circle cx="17.8" cy="18.96" r="1.16" fill="currentColor" stroke="none"></circle>
 `);
 function add_footer_connections_icon() {
-  (0, import_obsidian41.addIcon)("smart-footer-connections", smart_footer_connections_svg);
+  (0, import_obsidian44.addIcon)("smart-footer-connections", smart_footer_connections_svg);
 }
 function add_smart_dupe_detector_icon() {
-  (0, import_obsidian41.addIcon)("smart-dupe-detector", `
+  (0, import_obsidian44.addIcon)("smart-dupe-detector", `
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
   <rect x="1.92" y="4.16" width="8.96" height="15.68" rx="2.24"></rect>
   <rect x="13.12" y="4.16" width="8.96" height="15.68" rx="2.24"></rect>
@@ -30803,7 +32605,7 @@ function add_smart_dupe_detector_icon() {
 `);
 }
 function add_smart_named_contexts_icon() {
-  (0, import_obsidian41.addIcon)("smart-named-contexts", `
+  (0, import_obsidian44.addIcon)("smart-named-contexts", `
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
   <path d="M19.84 22.08 12 17.6 4.16 22.08V4.16a2.24 2.24 0 0 1 2.24-2.24H17.6a2.24 2.24 0 0 1 2.24 2.24v17.92Z"></path>
   <path d="M7.52 7.52h8.96"></path>
@@ -30848,7 +32650,31 @@ var smart_graph_svg = `
   <circle cx="58" cy="87" r="3.92" fill="currentColor"/>
 `;
 function add_smart_graph_icon() {
-  (0, import_obsidian41.addIcon)("smart-graph", smart_graph_svg);
+  (0, import_obsidian44.addIcon)("smart-graph", smart_graph_svg);
+}
+var smart_connect_pro_svg = `
+  <g fill="none" stroke="currentColor" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M16 6H69L94 31V84A10 10 0 0 1 84 94H16A10 10 0 0 1 6 84V16A10 10 0 0 1 16 6Z"></path>
+    <path d="M69 6V23A8 8 0 0 0 77 31H94"></path>
+    <path d="M27 73L50 44L73 73"></path>
+    <g fill="currentColor" stroke="none">
+      <circle cx="27" cy="73" r="11"></circle>
+      <circle cx="73" cy="73" r="11"></circle>
+      <circle cx="50" cy="44" r="12.5" fill="#61dccc"></circle>
+    </g>
+  </g>
+`;
+function add_smart_connect_pro_icon() {
+  (0, import_obsidian44.addIcon)("smart-connect-pro", smart_connect_pro_svg);
+}
+var smart_plugins_svg = `
+  <g fill="currentColor" stroke="none" transform="translate(95.3125 3.125) scale(-0.9765625 0.9765625)">
+    <path d="M18.75 0 H22 C24.209139 0 26 1.790861 26 4 V35 C26 43 34.25 51 42 51 H54 C56.209139 51 58 52.790861 58 55 V90 C58 93.313708 55.313708 96 52 96 H31.75 C9.25 96 0 82.75 0 65.75 V29.75 C0 20 3.25 0 18.75 0 Z"/>
+    <path d="M50 0 H65.25 C87.25 0 96 14 96 31.25 V81.75 C96 89.75 90 96 81.5 96 H76 C73.790861 96 72 94.209139 72 92 V53 C72 46.5 65 37 56 37 H44 C41.790861 37 40 35.209139 40 33 V10 C40 4.477153 44.477153 0 50 0 Z"/>
+  </g>
+`;
+function add_smart_plugins_icon() {
+  (0, import_obsidian44.addIcon)("smart-plugins", smart_plugins_svg);
 }
 function add_smart_icons() {
   add_smart_copy_context_icon();
@@ -30859,10 +32685,12 @@ function add_smart_icons() {
   add_smart_dupe_detector_icon();
   add_smart_named_contexts_icon();
   add_smart_graph_icon();
+  add_smart_connect_pro_icon();
+  add_smart_plugins_icon();
 }
 
 // node_modules/obsidian-smart-env/node_modules/smart-notices/smart_notices.js
-var import_obsidian42 = require("obsidian");
+var import_obsidian45 = require("obsidian");
 
 // node_modules/obsidian-smart-env/node_modules/smart-notices/notices.js
 var NOTICES = {
@@ -31180,7 +33008,7 @@ var SmartNotices = class {
    */
   _add_mute_button(id, container) {
     const btn = document.createElement("button");
-    (0, import_obsidian42.setIcon)(btn, "bell-off");
+    (0, import_obsidian45.setIcon)(btn, "bell-off");
     btn.addEventListener("click", () => {
       if (!this.settings.muted) this.settings.muted = {};
       this.settings.muted[id] = true;
@@ -31208,43 +33036,90 @@ var SmartNotices = class {
   }
 };
 
-// node_modules/obsidian-smart-env/utils/sc_oauth.js
-var import_obsidian43 = require("obsidian");
-var CLIENT_ID = "smart-plugins-op";
-var CLIENT_SECRET = "smart-plugins-op-secret";
-function set_local_storage_token({ access_token, refresh_token }, oauth_storage_prefix) {
-  localStorage.setItem(oauth_storage_prefix + "token", access_token);
-  if (refresh_token) {
-    localStorage.setItem(oauth_storage_prefix + "refresh", refresh_token);
+// node_modules/obsidian-smart-env/src/adapters/smart-secrets/_adapter.js
+var SecretsAdapter = class {
+  constructor(smart_secrets) {
+    this.smart_secrets = smart_secrets;
+    this.data = {};
   }
-}
-async function exchange_code_for_tokens(code, plugin) {
-  const oauth_storage_prefix = build_oauth_storage_prefix(plugin.app.vault.getName());
-  const url = `${get_smart_server_url()}/auth/oauth_exchange2`;
-  const resp = await (0, import_obsidian43.requestUrl)({
-    url,
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      client_id: CLIENT_ID,
-      client_secret: CLIENT_SECRET,
-      code
-    })
-  });
-  if (resp.status !== 200) {
-    throw new Error(`OAuth exchange error ${resp.status} ${resp.text}`);
+  get is_persistent() {
+    return false;
   }
-  const { access_token, refresh_token } = resp.json;
-  if (!access_token) {
-    throw new Error("No access_token in response");
+  get_by_id(secret_id) {
+    return Object.prototype.hasOwnProperty.call(this.data, secret_id) ? this.data[secret_id] : null;
   }
-  set_local_storage_token({ access_token, refresh_token }, oauth_storage_prefix);
-}
-var OAUTH_SUFFIX = "_smart_plugins_oauth_";
-function build_oauth_storage_prefix(vault_name) {
-  const safe_name = String(vault_name || "").toLowerCase().replace(/[^a-z0-9]/g, "_");
-  return `${safe_name}${OAUTH_SUFFIX}`;
-}
+  set_by_id(secret_id, value) {
+    this.data[secret_id] = String(value ?? "");
+    return true;
+  }
+  delete_by_id(secret_id) {
+    delete this.data[secret_id];
+    return true;
+  }
+};
+
+// node_modules/obsidian-smart-env/src/smart_secrets.js
+var SmartSecrets = class {
+  constructor(env, opts = {}) {
+    this.env = env;
+    this.opts = opts;
+  }
+  static async create(env, opts = {}) {
+    const smart_secrets = new this(env, opts);
+    env.smart_secrets = smart_secrets;
+    return smart_secrets;
+  }
+  get adapter() {
+    if (!this._adapter) {
+      const AdapterClass = this.opts.adapter || SecretsAdapter;
+      this._adapter = new AdapterClass(this);
+    }
+    return this._adapter;
+  }
+  get_by_id(secret_id) {
+    if (!secret_id) return null;
+    return this.adapter.get_by_id(secret_id);
+  }
+  set_by_id(secret_id, value) {
+    if (!secret_id) return false;
+    return this.adapter.set_by_id(secret_id, value);
+  }
+  delete_by_id(secret_id) {
+    if (!secret_id) return false;
+    return this.adapter.delete_by_id(secret_id);
+  }
+};
+
+// node_modules/obsidian-smart-env/src/adapters/smart-secrets/obsidian.js
+var ObsidianSecretsAdapter = class extends SecretsAdapter {
+  get secret_storage() {
+    return this.smart_secrets.env?.obsidian_app?.secretStorage || this.smart_secrets.env?.plugin?.app?.secretStorage || globalThis.app?.secretStorage;
+  }
+  get is_persistent() {
+    return Boolean(this.secret_storage);
+  }
+  get_by_id(secret_id) {
+    const storage = this.secret_storage;
+    if (!storage) return null;
+    return storage.getSecret(secret_id) ?? null;
+  }
+  set_by_id(secret_id, value) {
+    const storage = this.secret_storage;
+    if (!storage) return false;
+    storage.setSecret(secret_id, String(value ?? ""));
+    return true;
+  }
+  delete_by_id(secret_id) {
+    const storage = this.secret_storage;
+    if (!storage) return false;
+    if (typeof storage.deleteSecret === "function") {
+      storage.deleteSecret(secret_id);
+    } else {
+      storage.setSecret(secret_id, "");
+    }
+    return true;
+  }
+};
 
 // node_modules/obsidian-smart-env/utils/replace_folder_tree_var.js
 function replace_folder_tree_var(prompt) {
@@ -31315,109 +33190,55 @@ function register_completion_variable_adapter_replacements(variable_adapter_clas
   );
 }
 
-// node_modules/obsidian-smart-env/migrations/remove_smart_plugins_plugin.js
-async function remove_smart_plugins_plugin({ app: app2, plugin_ids = [] } = {}) {
-  if (!app2) return;
-  const adapter = app2.vault?.adapter;
-  for (const plugin_id of plugin_ids) {
-    const disabled = await disable_plugin_if_present(app2.plugins, plugin_id);
-    if (disabled) console.warn(`Disabled legacy plugin: ${plugin_id}`);
-    const removed = await remove_plugin_folder(adapter, plugin_id);
-    if (removed) console.warn(`Removed legacy plugin: ${plugin_id}`);
-  }
-}
-async function disable_plugin_if_present(app_plugins, plugin_id) {
-  if (!app_plugins) return;
-  const has_plugin = Boolean(
-    app_plugins.plugins?.[plugin_id] || app_plugins.enabledPlugins?.has?.(plugin_id) || app_plugins.manifests && plugin_id in app_plugins.manifests
-  );
-  if (!has_plugin) return;
-  if (app_plugins.plugins?.[plugin_id]) {
-    await app_plugins.unloadPlugin?.(plugin_id);
-  }
-  if (app_plugins.disablePluginAndSave) {
-    await app_plugins.disablePluginAndSave(plugin_id);
-  }
-  if (app_plugins.enabledPlugins?.has?.(plugin_id)) {
-    app_plugins.enabledPlugins.delete(plugin_id);
-  }
-  if (app_plugins.manifests && plugin_id in app_plugins.manifests) {
-    delete app_plugins.manifests[plugin_id];
-  }
-  await app_plugins.loadManifests?.();
-  return true;
-}
-async function remove_plugin_folder(adapter, plugin_id) {
-  if (!adapter?.exists) return;
-  const plugin_path = `.obsidian/plugins/${plugin_id}`;
-  const exists = await adapter.exists(plugin_path);
-  if (!exists) return;
-  if (adapter.rmdir) {
-    await adapter.rmdir(plugin_path, true);
-    return;
-  }
-  if (adapter.list && adapter.remove) {
-    const stack = [plugin_path];
-    while (stack.length) {
-      const current_path = stack.pop();
-      const listing = await adapter.list(current_path);
-      for (const file of listing?.files || []) {
-        await adapter.remove(`${current_path}/${file}`);
-      }
-      for (const folder of listing?.folders || []) {
-        stack.push(`${current_path}/${folder}`);
-      }
-    }
-    await adapter.remove(plugin_path);
-    return true;
-  }
-}
-
 // node_modules/obsidian-smart-env/src/views/env_status_view.js
+var import_obsidian47 = require("obsidian");
+
+// node_modules/obsidian-smart-env/views/smart_item_view.js
 var import_obsidian46 = require("obsidian");
 
-// node_modules/obsidian-smart-env/views/smart_item_view.js
-var import_obsidian45 = require("obsidian");
-
 // node_modules/obsidian-smart-env/utils/wait_for_env_to_load.js
-var import_obsidian44 = require("obsidian");
-async function wait_for_env_to_load(scope, opts = {}) {
-  const { wait_for_states = ["loaded"] } = opts;
+async function wait_for_env_to_load(scope, { wait_for_states = ["loaded"] } = {}) {
+  const { env, plugin } = scope;
+  if (wait_for_states.includes(env?.state)) return;
   const container = scope.container || scope.containerEl;
-  if (!wait_for_states.includes(scope.env?.state)) {
-    let clicked_load_env = false;
-    while (scope.env.state === "init" && import_obsidian44.Platform.isMobile && !clicked_load_env) {
-      if (container) {
-        container.empty();
-        scope.env.smart_view.safe_inner_html(container, "<button>Load Smart Environment</button>");
-        container.querySelector("button").addEventListener("click", () => {
-          clicked_load_env = true;
-          if (typeof scope.env.start_mobile_env_load === "function") {
-            scope.env.start_mobile_env_load({ source: "wait_for_env_to_load" });
-            return;
-          }
-          scope.env.load(true);
-        });
-      } else {
-        console.log("Waiting for env to load (mobile)...");
-      }
-      await new Promise((r) => setTimeout(r, 2e3));
-    }
-    while (!wait_for_states.includes(scope.env.state)) {
-      if (container) {
-        const loading_msg = scope.env?.obsidian_is_syncing ? "Waiting for Obsidian Sync to finish..." : "Loading Obsidian Smart Environment...";
-        container.empty();
-        scope.env.smart_view.safe_inner_html(container, loading_msg);
-      } else {
-        console.log("Waiting for env to load...");
-      }
-      await new Promise((r) => setTimeout(r, 2e3));
-    }
+  const controller = new AbortController();
+  const { signal } = controller;
+  let showing;
+  scope.register(() => controller.abort());
+  const current = () => !signal.aborted && (!scope.leaf || scope.leaf.view === scope);
+  const show_progress = async () => {
+    const { env: env2 } = scope;
+    if (!current() || showing === env2 || env2?.state !== "loading") return;
+    showing = env2;
+    const status = await render4.call(env2.smart_view, env2, { signal });
+    if (current() && scope.env === env2 && env2.state === "loading") container.replaceChildren(status);
+  };
+  const on_loading = () => show_progress().catch(console.error);
+  const stop = env?.events.on("smart_env:loading", on_loading);
+  if (stop) signal.addEventListener("abort", stop, { once: true });
+  if (env?.state === "init") {
+    container.empty();
+    const button = container.createEl("button", { text: "Load Smart Environment" });
+    button.onclick = () => {
+      plugin.ensure_loaded().catch(console.error);
+      on_loading();
+    };
+  } else if (env?.state === "loading") {
+    on_loading();
+  }
+  try {
+    await plugin.SmartEnv.wait_for({ loaded: true });
+    return current();
+  } catch (error) {
+    if (current()) container.setText("Smart Environment failed to load.");
+    throw error;
+  } finally {
+    controller.abort();
   }
 }
 
 // node_modules/obsidian-smart-env/views/smart_item_view.js
-var SmartItemView = class extends import_obsidian45.ItemView {
+var SmartItemView = class extends import_obsidian46.ItemView {
   /**
    * Creates an instance of SmartItemView.
    * @param {any} leaf
@@ -31427,6 +33248,37 @@ var SmartItemView = class extends import_obsidian45.ItemView {
     super(leaf);
     this.app = plugin.app;
     this.plugin = plugin;
+    const on_keydown = (event) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      const workspace = this.app.workspace;
+      if (workspace.activeLeaf !== this.leaf || this.leaf.view !== this) return;
+      const root = this.leaf.getRoot();
+      if (!root || root !== workspace.rootSplit && root !== workspace.floatingSplit) return;
+      const container = this.containerEl;
+      const doc = container.ownerDocument;
+      const target = event.target?.nodeType === 3 ? event.target.parentElement : event.target;
+      if (!container.isConnected || !target || target.ownerDocument !== doc || doc.hasFocus?.() === false) return;
+      if (target === doc.body) {
+        if (doc.activeElement !== target) return;
+      } else if (!container.contains(target)) return;
+      for (let node = target; node; node = node.parentElement) {
+        if (["INPUT", "TEXTAREA", "SELECT"].includes(node.tagName) || node.isContentEditable || node.hasAttribute?.("contenteditable") || ["textbox", "searchbox", "combobox", "dialog", "alertdialog", "menu", "listbox"].includes(node.getAttribute?.("role"))) return;
+        if (node === container) break;
+      }
+      event.stopPropagation();
+    };
+    let owner_document;
+    const bind_document = () => {
+      owner_document?.removeEventListener("keydown", on_keydown);
+      owner_document = this.containerEl.ownerDocument;
+      owner_document.addEventListener("keydown", on_keydown);
+    };
+    bind_document();
+    const off_migration = this.containerEl.onWindowMigrated(bind_document);
+    this.register(() => {
+      owner_document.removeEventListener("keydown", on_keydown);
+      off_migration();
+    });
   }
   /**
    * The unique view type. Must be implemented in subclasses.
@@ -31552,13 +33404,6 @@ var SmartItemView = class extends import_obsidian45.ItemView {
    * @param {boolean|object} [params={}]
    */
   static open(workspace, params = {}) {
-    if (typeof params === "boolean") {
-      params = { active: params };
-    }
-    const {
-      active = true,
-      state = null
-    } = params;
     const existing_leaf = this.get_leaf(workspace);
     const open_location = this.default_open_location;
     let leaf;
@@ -31575,29 +33420,72 @@ var SmartItemView = class extends import_obsidian45.ItemView {
         workspace.rightSplit.toggle();
       }
     }
+    void this.open_leaf(workspace, leaf, params);
+  }
+  /** Open a specific leaf, including a fresh tab selected by a subclass. */
+  static async open_leaf(workspace, leaf, params = {}) {
+    if (!leaf) return;
+    if (typeof params === "boolean") {
+      params = { active: params };
+    }
+    const {
+      active = true,
+      state = null
+    } = params;
     const view_state = { type: this.view_type, active };
     if (state && typeof state === "object") {
       view_state.state = state;
     }
-    Promise.resolve(leaf?.setViewState?.(view_state)).then(() => {
-      if (active) {
-        try {
-          workspace.revealLeaf?.(leaf);
-        } catch (error) {
-          console.warn(`Failed to reveal item view "${this.view_type}"`, error);
-        }
+    const reveal = async () => {
+      try {
+        await workspace.revealLeaf?.(leaf);
+      } catch (error) {
+        console.warn(`Failed to reveal item view "${this.view_type}"`, error);
       }
-      setTimeout(() => {
-        this.get_view(workspace)?.render_view_when_ready(params);
-      }, 100);
-    }).catch((error) => {
+    };
+    const attached = () => workspace.getLeavesOfType(this.view_type).includes(leaf);
+    const pending = leaf._smart_item_view_open;
+    if ((pending || leaf.view?._pending_render_params) && attached()) {
+      if (Object.keys(params).every((key) => key === "active")) {
+        if (active && (!pending || pending.ready || pending.params.active === false)) void reveal();
+        return;
+      }
+      if (leaf.view?._pending_render_params && !leaf.view._smart_item_view_initialized) {
+        leaf.view._pending_render_params = void 0;
+      }
+    }
+    const request = { view_type: this.view_type, params };
+    leaf._smart_item_view_open = request;
+    const current = () => leaf._smart_item_view_open === request && attached();
+    try {
+      await leaf.setViewState(view_state);
+      if (!current()) return;
+      if (active) void reveal();
+      if (this.open_delay_ms) await new Promise((resolve) => setTimeout(resolve, this.open_delay_ms));
+      if (!current()) return;
+      if (!leaf.view?.render_view_when_ready) {
+        request.ready = true;
+        return;
+      }
+      delete leaf._smart_item_view_open;
+      leaf.view.render_view_when_ready(params);
+    } catch (error) {
+      if (current() && leaf.view?._pending_render_params !== void 0) {
+        delete leaf._smart_item_view_open;
+        leaf.view.render_view_when_ready(leaf.view._pending_render_params);
+      }
       console.error(`Failed to open item view "${this.view_type}"`, error);
-    });
+    } finally {
+      if (!request.ready && leaf._smart_item_view_open === request) delete leaf._smart_item_view_open;
+    }
   }
   static is_open(workspace) {
     return this.get_leaf(workspace)?.view instanceof this;
   }
   // instance
+  get is_opening() {
+    return Boolean(this.leaf?._smart_item_view_open);
+  }
   getViewType() {
     return this.constructor.view_type;
   }
@@ -31608,25 +33496,36 @@ var SmartItemView = class extends import_obsidian45.ItemView {
     return this.constructor.icon_name;
   }
   async onOpen() {
-    this.app.workspace.onLayoutReady(this.initialize.bind(this));
+    this.app.workspace.onLayoutReady(() => Promise.resolve(this.initialize()).catch(console.error));
   }
   async initialize() {
+    if (this._loaded === false || this.leaf.view !== this) return;
+    const request = this.leaf._smart_item_view_open;
+    if (request && request.view_type !== this.constructor.view_type) {
+      delete this.leaf._smart_item_view_open;
+    } else if (request?.ready) {
+      delete this.leaf._smart_item_view_open;
+      this.render_view_when_ready(request.params);
+    }
     await this.render_mobile_status_bar();
-    const should_wait_for_env = this.constructor.wait_for_env !== false;
-    const wait_for_states = ["loaded"];
-    if (should_wait_for_env) {
-      await wait_for_env_to_load(this, { wait_for_states });
+    if (this.constructor.wait_for_env !== false) {
+      const ready = await wait_for_env_to_load(this, { wait_for_states: ["loaded"] });
+      if (ready === false) return;
     }
     this.container?.empty?.();
     this.register_plugin_events();
     this.app.workspace.registerHoverLinkSource(this.constructor.view_type, { display: this.getDisplayText(), defaultMod: true });
+    this._smart_item_view_initialized = true;
+    if (this.is_opening && !this._pending_render_params) {
+      this._pending_render_params = {};
+      return;
+    }
     const render_params = this._pending_render_params;
     this._pending_render_params = void 0;
-    this._smart_item_view_initialized = true;
     this.render_view(render_params);
   }
   async render_mobile_status_bar() {
-    if (!import_obsidian45.Platform.isMobile) return;
+    if (!import_obsidian46.Platform.isMobile) return;
     if (!this.env?.smart_view) return;
     const status_bar_container = this.containerEl.querySelector(".status-bar-mobile") ?? this.containerEl.createDiv({ cls: "status-bar-mobile" });
     status_bar_container.empty?.();
@@ -31643,6 +33542,7 @@ var SmartItemView = class extends import_obsidian45.ItemView {
       this._pending_render_params = params;
       return;
     }
+    this._pending_render_params = void 0;
     return this.render_view(params);
   }
   register_plugin_events() {
@@ -31670,7 +33570,7 @@ var EnvStatusView = class extends SmartItemView {
     return "gauge";
   }
   static get default_open_location() {
-    return import_obsidian46.Platform.isMobile ? "root" : "right";
+    return import_obsidian47.Platform.isMobile ? "root" : "right";
   }
   static get wait_for_env() {
     return false;
@@ -31719,6 +33619,7 @@ var EnvStatusView = class extends SmartItemView {
   start_renderer_upgrade_polling() {
     if (this._env_status_renderer_upgrade_interval) return;
     this._env_status_renderer_upgrade_interval = setInterval(() => {
+      if (this.env?.state === "load_error") return this.stop_renderer_upgrade_polling();
       if (!can_render_via_smart_components(this.env)) return;
       if (this._active_renderer_key === "smart_components") {
         this.stop_renderer_upgrade_polling();
@@ -31771,53 +33672,8 @@ function empty_element(element) {
   element.replaceChildren?.();
 }
 
-// node_modules/obsidian-smart-env/src/views/smart_env_settings_tab.js
-var import_obsidian49 = require("obsidian");
-
-// node_modules/obsidian-smart-env/src/utils/render_pre_env_load.js
-var import_obsidian47 = require("obsidian");
-function render_pre_env_load(scope) {
-  const container = scope.containerEl;
-  const env = scope.env;
-  if (env.state !== "loaded") {
-    if (env.state === "loading") {
-      container.createEl("p", { text: "Smart Environment is loading\u2026" });
-      const status_btn = container.createEl("button", { text: "Show loading status" });
-      status_btn.addEventListener("click", () => {
-        env.open_env_status_view();
-      });
-    } else {
-      container.createEl("p", { text: "Smart Environment not yet initialized." });
-      const load_btn = container.createEl("button", { text: "Load Smart Environment" });
-      load_btn.addEventListener("click", async () => {
-        load_btn.disabled = true;
-        load_btn.textContent = "Loading Smart Environment\u2026";
-        if (import_obsidian47.Platform.isMobile && typeof env.start_mobile_env_load === "function") {
-          await env.start_mobile_env_load({ source: "settings_tab" });
-          return;
-        }
-        await env.load(true);
-      });
-    }
-  }
-}
-
-// node_modules/obsidian-smart-env/src/utils/render_plugin_store_setting.js
-var import_obsidian48 = require("obsidian");
-function render_plugin_store_setting(scope, container) {
-  if (!container) return null;
-  container.empty?.();
-  const setting = new import_obsidian48.Setting(container).setName("Browse Smart Plugins").setDesc("Discover Core (free) and Pro Smart Plugins to supercharge your Obsidian AI experience.");
-  setting.addButton((btn) => {
-    btn.setButtonText("Browse Smart Plugins");
-    btn.onClick(() => {
-      scope.env?.events?.emit?.("smart_plugins:browse", {
-        event_source: `${scope.id}-settings`
-      });
-    });
-  });
-  return setting;
-}
+// node_modules/obsidian-smart-env/src/views/smart_plugin_settings_tab.js
+var import_obsidian50 = require("obsidian");
 
 // node_modules/obsidian-smart-env/src/views/settings.css
 var settings_default = `/* The PRO badge button */
@@ -31905,8 +33761,79 @@ var settings_default = `/* The PRO badge button */
   display: flex;
 }`;
 
-// node_modules/obsidian-smart-env/src/views/smart_env_settings_tab.js
-var SmartEnvSettingTab = class extends import_obsidian49.PluginSettingTab {
+// node_modules/obsidian-smart-env/src/utils/render_pre_env_load.js
+var import_obsidian49 = require("obsidian");
+
+// node_modules/obsidian-smart-env/src/utils/render_plugin_store_setting.js
+var import_obsidian48 = require("obsidian");
+function render_plugin_store_setting(scope, container) {
+  if (!container) return null;
+  container.empty?.();
+  const setting = new import_obsidian48.Setting(container).setName("Browse Smart Plugins").setDesc("Discover Core (free) and Pro Smart Plugins to supercharge your Obsidian AI experience.");
+  setting.addButton((btn) => {
+    btn.setButtonText("Browse Smart Plugins");
+    btn.onClick(() => {
+      scope.env?.events?.emit?.("smart_plugins:browse", {
+        event_source: `${scope.id}-settings`
+      });
+    });
+  });
+  return setting;
+}
+
+// node_modules/obsidian-smart-env/src/utils/render_pre_env_load.js
+function load_settings_data(env) {
+  if (import_obsidian49.Platform.isMobile && typeof env.start_mobile_env_load === "function") {
+    return env.start_mobile_env_load({ source: "settings_tab" });
+  }
+  return env.load(true);
+}
+function render_load_prompt(scope, container, message) {
+  container.createEl("p", { text: message });
+  const button = container.createEl("button", { text: "Load Smart Environment" });
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    button.textContent = "Loading Smart Environment\u2026";
+    try {
+      await load_settings_data(scope.env);
+    } catch (error) {
+      button.textContent = "Smart Environment failed to load.";
+      console.error("Error loading SmartEnv:", error);
+    }
+  });
+}
+function render_load_error(container) {
+  container.empty();
+  container.createEl("p", { text: "Smart Environment failed to load. Restart Obsidian to try again." });
+}
+async function render_pre_env_load(scope, section) {
+  const container = section || scope.containerEl;
+  const env = scope.env;
+  if (env?.state === "loaded") return true;
+  if (env?.state === "init" || env?.state === "loading") {
+    if (env.state === "loading") {
+      container.createEl("p", { text: "Smart Environment is loading\u2026" });
+      const status_btn = container.createEl("button", { text: "Show loading status" });
+      status_btn.addEventListener("click", () => scope.env.open_env_status_view());
+    } else {
+      render_load_prompt(scope, container, "Load Smart Environment to access these settings.");
+    }
+    if (!section && env.init_smart_secrets) {
+      render_plugin_store_setting(scope, container.createDiv({ cls: "smart-plugin-settings-pro-plugins" }));
+    }
+    try {
+      await env.constructor.wait_for({ loaded: true });
+      if (scope.env?.state === "loaded") return true;
+    } catch (error) {
+      console.error("Error waiting for Smart Environment settings:", error);
+    }
+  }
+  if (!section) render_load_error(container);
+  return false;
+}
+
+// node_modules/obsidian-smart-env/src/views/smart_plugin_settings_tab.js
+var SmartPluginSettingsTab = class extends import_obsidian50.PluginSettingTab {
   constructor(app2, plugin, icon = "smart-connections") {
     super(app2, plugin, icon);
     this.plugin = plugin;
@@ -31914,42 +33841,154 @@ var SmartEnvSettingTab = class extends import_obsidian49.PluginSettingTab {
     this.plugin_container = null;
     this.global_settings_container = null;
     this.plugin?.env?.create_env_getter?.(this);
-    this.plugin = plugin;
-    this.name = "  Smart Environment";
-    this.id = "smart-environment";
     if (!this.icon && icon) this.icon = icon;
-    this.smart_view.apply_style_sheet(settings_default);
+    this.name = this.name.replace("Smart ", " ");
   }
   get smart_view() {
     return this.env?.smart_view;
   }
-  display() {
-    this.render();
-  }
-  async render_component(name, scope, params = {}) {
-    return await this.env.smart_components.render_component(name, scope, params);
+  async display() {
+    await this.render();
   }
   async render() {
+    this._render_request?.stop?.();
+    const request = this._render_request = {};
+    const { env } = this;
+    const current = () => this._render_request === request && this.env === env;
     this.containerEl.empty();
-    if (!this.env || ["init", "loading"].includes(this.env.state)) {
-      render_pre_env_load(this);
-      await this.env.constructor.wait_for({ loaded: true });
-    }
-    this.containerEl.empty();
-    if (Object.values(this.env.plugin_states).some((state) => state === "deferred")) {
-      this.containerEl.createDiv({ text: "Smart Plugins are waiting to be loaded. Restart Obsidian to finish loading the Smart Environment." });
+    if (env?.plugin_states?.[this.plugin?.manifest?.id] === "deferred") {
+      this.containerEl.createDiv({ text: "Restart Obsidian to load this plugin into the Smart Environment." });
       const button = this.containerEl.createEl("button", { text: "Restart Obsidian" });
       button.addEventListener("click", () => {
         window.location.reload();
       });
+      return;
     }
+    const early = this.constructor.settings_after_init && typeof env?.init === "function";
+    if (!early && env?.state !== "loaded") {
+      if (!await render_pre_env_load(this) || !current()) return;
+      this.containerEl.empty();
+    }
+    if (env.state === "load_error") return render_load_error(this.containerEl);
+    this.prepare_layout();
+    if (this.pro_plugins_container) render_plugin_store_setting(this, this.pro_plugins_container);
+    if (early && env.state !== "loaded") {
+      const pending = this.plugin_container.createEl("div", { text: "Preparing Smart Environment settings..." });
+      try {
+        await env.init();
+      } catch (error) {
+        if (!current()) return;
+        if (env.state === "load_error") return render_load_error(this.containerEl);
+        console.error("Error preparing Smart Environment settings:", error);
+        pending.setText("Smart Environment settings could not be prepared.");
+        const retry = pending.createEl("button", { text: "Retry settings" });
+        retry.addEventListener("click", () => this.display());
+        return this.watch_load(pending, () => this.display());
+      }
+      if (!current()) return;
+      if (env.state === "load_error") return render_load_error(this.containerEl);
+      pending.remove();
+    }
+    await this.render_header(this.header_container);
+    if (!current()) return;
+    await this.render_plugin_settings(this.plugin_container);
+    if (current()) await this.render_global_settings(this.global_settings_container);
+  }
+  hide() {
+    this._render_request?.stop?.();
+    this._render_request = null;
+    if (this.constructor.settings_after_init) this.plugin_container?.empty?.();
+    super.hide?.();
+  }
+  render_after_load(container, message, render37) {
+    if (this.env.state === "loaded") return render37();
+    const prompt = container.createDiv();
+    if (this.env.state === "init") render_load_prompt(this, prompt, message);
+    this.watch_load(prompt, render37);
+  }
+  /** Only visible prompts listen for a load. Never retain a dormant tab in wait_for(). */
+  watch_load(prompt, render37) {
+    const { env, _render_request: request } = this;
+    const loading = async () => {
+      prompt.empty();
+      const ready = await render_pre_env_load(this, prompt);
+      if (this._render_request !== request || this.env !== env) return;
+      if (!ready) return render_load_error(this.containerEl);
+      prompt.remove();
+      await render37();
+    };
+    if (env.state === "init") {
+      request.stop = env.events.once("smart_env:loading", () => loading().catch(console.error));
+    } else {
+      loading().catch(console.error);
+    }
+  }
+  prepare_layout() {
+    this.smart_view.apply_style_sheet(settings_default);
     this.header_container = this.containerEl.createDiv({ cls: "smart-plugin-settings-header" });
     this.plugin_container = this.containerEl.createDiv({ cls: "smart-plugin-settings-main" });
+    this.global_settings_container = this.containerEl.createDiv({ cls: "smart-plugin-settings-env" });
     this.pro_plugins_container = this.containerEl.createDiv({ cls: "smart-plugin-settings-pro-plugins" });
-    this.header_container.createEl("p", { text: "Manage all global Smart Environment settings from one tab. These settings apply to all Smart Plugins." });
-    const settings_smart_env = await this.render_component("settings_smart_env", this.env);
-    if (settings_smart_env) this.plugin_container.appendChild(settings_smart_env);
-    render_plugin_store_setting(this, this.pro_plugins_container);
+  }
+  /**
+   * @abstract
+   */
+  async render_header(container) {
+  }
+  /**
+   * @abstract
+   */
+  async render_plugin_settings(container) {
+  }
+  async render_global_settings(container) {
+    if (!container) return;
+    container.empty?.();
+    if (!this.env) return;
+    const settings_item_div = container.createDiv({ cls: "setting-item" });
+    const info_div = settings_item_div.createDiv({ cls: "setting-item-info" });
+    info_div.createDiv({ cls: "setting-item-name", text: "Smart Environment" });
+    info_div.createDiv({
+      cls: "setting-item-description",
+      text: "Manage global settings in the dedicated Smart Environment settings tab."
+    });
+    const control_div = settings_item_div.createDiv({ cls: "setting-item-control" });
+    const button = control_div.createEl("button", { text: "Open settings" });
+    button.addEventListener("click", () => {
+      this.app.setting.openTabById("smart-environment");
+    });
+  }
+  async render_component(name, scope, params = {}) {
+    return await this.env.smart_components.render_component(name, scope, params);
+  }
+};
+
+// node_modules/obsidian-smart-env/src/views/smart_env_settings_tab.js
+var SmartEnvSettingTab = class extends SmartPluginSettingsTab {
+  static settings_after_init = true;
+  constructor(app2, plugin, icon = "smart-connections") {
+    super(app2, plugin, icon);
+    this.name = "  Smart Environment";
+    this.id = "smart-environment";
+  }
+  async render_header(container) {
+    if (Object.values(this.env.plugin_states).some((state) => state === "deferred")) {
+      container.createDiv({ text: "Smart Plugins are waiting to be loaded. Restart Obsidian to finish loading the Smart Environment." });
+      const button = container.createEl("button", { text: "Restart Obsidian" });
+      button.addEventListener("click", () => window.location.reload());
+    }
+    container.createEl("p", { text: "Manage all global Smart Environment settings from one tab. These settings apply to all Smart Plugins." });
+  }
+  async render_plugin_settings(container) {
+    const request = this._render_request;
+    const panel = await this.render_component("settings_smart_env", this.env, {
+      render_after_load: (...args) => {
+        if (request === this._render_request) return this.render_after_load(...args);
+      }
+    });
+    if (request === this._render_request && panel) container.appendChild(panel);
+  }
+  // This is already the global settings tab.
+  async render_global_settings() {
   }
 };
 
@@ -31958,7 +33997,7 @@ var package_default2 = {
   name: "obsidian-smart-env",
   author: "Brian Joseph Petro (\u{1F334} Brian)",
   license: "SEE LICENSE IN LICENSE",
-  version: "3.1.1",
+  version: "3.1.8",
   type: "module",
   description: "Implements Smart Environment best practices for Obsidian.",
   main: "index.js",
@@ -31971,7 +34010,7 @@ var package_default2 = {
   },
   scripts: {
     build: "node build/build.js",
-    test: "npx ava --verbose"
+    test: 'node --import ./test/_obsidian.mjs --test "**/*.test.js" "test/*.integration.mjs"'
   },
   homepage: "https://jsbrains.org",
   dependencies: {
@@ -31994,13 +34033,9 @@ var package_default2 = {
     "smart-view": "file:../jsbrains/smart-view"
   },
   devDependencies: {
-    ava: "^6.3.0",
-    dotenv: "^17.2.3",
     eslint: "^9.39.4",
-    "eslint-plugin-obsidianmd": "^0.3.0",
+    "eslint-plugin-obsidianmd": "^0.6.0",
     globals: "^17.6.0",
-    "js-tiktoken": "^1.0.19",
-    readline: "^1.3.0",
     typescript: "^6.0.3",
     "typescript-eslint": "^8.59.3"
   },
@@ -32010,6 +34045,8 @@ var package_default2 = {
 };
 
 // node_modules/obsidian-smart-env/src/utils/menu_actions.js
+var submenu_hover_menus = /* @__PURE__ */ new WeakSet();
+var submenu_hover_delay_ms = 250;
 function build_menu(env, menu_key, menu, scope, params = {}) {
   if (!env || !menu || !menu_key) return menu;
   const menu_contexts = resolve_menu_contexts(
@@ -32022,6 +34059,7 @@ function build_menu(env, menu_key, menu, scope, params = {}) {
   menu_contexts.forEach((menu_ctx) => {
     build_menu_entry(menu_ctx);
   });
+  if (menu_contexts.length) bind_submenu_hover(menu);
   return menu;
 }
 function resolve_menu_actions(env, menu_key, scope, params = {}) {
@@ -32062,6 +34100,63 @@ function collect_menu_entries(env, menu_key) {
   });
   return Array.from(entries.values());
 }
+function collect_native_menus(env) {
+  const menus36 = /* @__PURE__ */ new Map();
+  const configs = Object.values(env.smart_env_configs || {});
+  for (const [action_key, action_entry] of Object.entries(env.config.actions || {})) {
+    for (const key of Object.keys(action_entry?.menus || {})) {
+      if (!key.startsWith("obsidian:")) continue;
+      const event = key.slice("obsidian:".length);
+      const menu_spec = get_menu_spec(action_entry, key);
+      if (!event.endsWith("-menu") || !menu_spec) continue;
+      const contributors = configs.filter((config) => config?.opts?.actions?.[action_key]?.menus?.[key]);
+      const owner = contributors.find((config) => config.opts.actions[action_key].action === action_entry.action) || contributors[0];
+      if (!owner && env.main) continue;
+      const plugin = owner?.main;
+      if (!active_owner(env, plugin)) continue;
+      if (!menus36.has(event)) menus36.set(event, []);
+      menus36.get(event).push({ action_key, action_entry, menu_spec, plugin });
+    }
+  }
+  for (const [event, entries] of menus36) {
+    menus36.set(event, new Set(entries.sort(compare_entries)));
+  }
+  return menus36;
+}
+function active_owner(env, plugin) {
+  if (!plugin) return true;
+  const id = plugin.manifest.id;
+  const active = plugin.app?.plugins?.plugins?.[id];
+  return plugin._loaded !== false && (!active || active === plugin) && env.plugin_states?.[id] !== "deferred";
+}
+var native_actions = /* @__PURE__ */ new WeakMap();
+function build_native_menu(env, menu_key, menu, entries, event) {
+  if (!native_actions.has(menu)) native_actions.set(menu, /* @__PURE__ */ new Set());
+  const added = native_actions.get(menu);
+  for (const entry of entries) {
+    const { action_key, action_entry, menu_spec, plugin } = entry;
+    if (added.has(action_key)) continue;
+    if (Array.isArray(menu.items) && menu.items.some((item) => item?._action_key === action_key)) continue;
+    try {
+      if (!active_owner(env, plugin)) continue;
+      const native = menu_spec.use_smart_source ? event.get_source?.() : event;
+      if (!native) continue;
+      const context = { env, plugin, native, menu, menu_key, action_key, action_entry };
+      const params = resolve_params(menu_spec.params, context);
+      const scope = menu_spec.get_scope ? menu_spec.get_scope({ ...context, params }) : resolve_action_scope(env, action_key, action_entry, params);
+      if ((scope !== env || action_entry.action_scope) && !is_action_scope_compatible(env, action_entry.action_scope, scope)) continue;
+      const menu_ctx = create_menu_ctx(env, menu_key, menu, scope, params, entry, native);
+      if (!should_show(menu_ctx)) continue;
+      menu_ctx.is_current = () => entries.has(entry) && active_owner(env, plugin) && (!native.is_current || native.is_current() && should_show(menu_ctx));
+      build_menu_entry(menu_ctx);
+      added.add(action_key);
+      if (menu_spec.build) bind_submenu_hover(menu);
+    } catch (error) {
+      console.error(`Menu action unavailable: ${menu_key}:${action_key}`, error);
+    }
+  }
+  return menu;
+}
 function resolve_menu_contexts(env, menu_key, menu, scope, params) {
   try {
     if (get_scope_env(scope) !== env) return [];
@@ -32075,8 +34170,64 @@ function resolve_menu_contexts(env, menu_key, menu, scope, params) {
       scope
     );
   }).map((entry) => {
-    return create_menu_ctx(env, menu_key, menu, scope, params, entry);
+    const ctx = create_menu_ctx(env, menu_key, menu, scope, params, entry);
+    ctx.is_current = () => env.config.actions?.[entry.action_key]?.action === entry.action_entry.action && should_show(ctx);
+    return ctx;
   }).filter(should_show);
+}
+function bind_submenu_hover(menu) {
+  if (!Array.isArray(menu?.items)) return;
+  const submenu_items = menu.items.filter((item) => item?.submenu);
+  if (!submenu_items.length) return;
+  submenu_items.forEach((item) => bind_submenu_hover(item.submenu));
+  if (submenu_hover_menus.has(menu) || typeof menu.dom?.addEventListener !== "function" || typeof menu.closeSubmenu !== "function" || typeof menu.select !== "function" || typeof menu.openSubmenu !== "function") return;
+  let owner_document;
+  let owner_window = globalThis;
+  const cancel_events = ["keydown", "pointerdown", "mousedown", "click"];
+  let hover_timeout = null;
+  let pending_item = null;
+  const cancel_hover = () => {
+    if (hover_timeout !== null) owner_window.clearTimeout(hover_timeout);
+    hover_timeout = null;
+    pending_item = null;
+    cancel_events.forEach((type) => {
+      owner_document?.removeEventListener?.(type, cancel_hover, true);
+    });
+    owner_window.removeEventListener?.("blur", cancel_hover);
+  };
+  const on_menu_hover = (event) => {
+    const item_dom = event.target?.closest?.(".menu-item");
+    const item_index = menu.items.findIndex((item2) => item2?.dom === item_dom);
+    const item = menu.items[item_index];
+    if (!item_dom || !item || item.disabled || !menu.currentSubmenu || menu.currentSubmenu === item.submenu) {
+      cancel_hover();
+      return;
+    }
+    if (pending_item === item && owner_document === menu.dom.ownerDocument) return;
+    cancel_hover();
+    owner_document = menu.dom.ownerDocument;
+    owner_window = owner_document?.defaultView || globalThis;
+    pending_item = item;
+    const current_submenu = menu.currentSubmenu;
+    hover_timeout = owner_window.setTimeout(() => {
+      cancel_hover();
+      const next_index = menu.items.indexOf(item);
+      if (menu.currentSubmenu !== current_submenu || menu.dom.ownerDocument !== owner_document || menu.dom.isConnected === false || current_submenu.dom?.isConnected === false || item.disabled || next_index < 0) return;
+      menu.closeSubmenu();
+      menu.select(next_index);
+      if (item.submenu) menu.openSubmenu(item);
+    }, submenu_hover_delay_ms);
+    cancel_events.forEach((type) => {
+      owner_document?.addEventListener?.(type, cancel_hover, true);
+    });
+    owner_window.addEventListener?.("blur", cancel_hover);
+  };
+  menu.dom.addEventListener("pointerover", on_menu_hover, true);
+  menu.dom.addEventListener("mouseover", on_menu_hover, true);
+  menu.dom.addEventListener("pointerleave", cancel_hover);
+  menu.dom.addEventListener("mouseleave", cancel_hover);
+  menu.onHide?.(cancel_hover);
+  submenu_hover_menus.add(menu);
 }
 function build_menu_entry(menu_ctx) {
   const { menu_spec } = menu_ctx;
@@ -32090,7 +34241,7 @@ function build_menu_entry(menu_ctx) {
   }
   add_item(menu_ctx);
 }
-function create_menu_ctx(env, menu_key, menu, scope, params, entry) {
+function create_menu_ctx(env, menu_key, menu, scope, params, entry, native) {
   const menu_spec = entry.menu_spec;
   const menu_ctx = {
     env,
@@ -32098,6 +34249,8 @@ function create_menu_ctx(env, menu_key, menu, scope, params, entry) {
     menu,
     scope,
     params,
+    native,
+    plugin: entry.plugin,
     action_key: entry.action_key,
     action_entry: entry.action_entry,
     menu_spec,
@@ -32113,7 +34266,8 @@ function create_menu_ctx(env, menu_key, menu, scope, params, entry) {
       return typeof scoped_action === "function" ? scoped_action : entry.action_entry?.action?.bind(scope);
     },
     async run(run_params = {}, event = null) {
-      const spec_params = resolve_params(
+      if (menu_ctx.is_current && !menu_ctx.is_current()) return false;
+      const spec_params = native ? {} : resolve_params(
         menu_spec.params,
         menu_ctx,
         event
@@ -32135,14 +34289,15 @@ function create_menu_ctx(env, menu_key, menu, scope, params, entry) {
         ...spec_params,
         ...run_params
       };
-      return await run_action_entry(
-        scope,
-        entry.action_key,
-        action_params,
-        {
+      try {
+        return await run_action_entry(scope, entry.action_key, action_params, {
           event_source: menu_spec.event_source || menu_ctx.event_source
-        }
-      );
+        });
+      } catch (error) {
+        if (!menu_spec.on_error) throw error;
+        menu_spec.on_error(error, menu_ctx);
+        return false;
+      }
     }
   };
   return menu_ctx;
@@ -32150,6 +34305,7 @@ function create_menu_ctx(env, menu_key, menu, scope, params, entry) {
 function add_item(menu_ctx) {
   if (typeof menu_ctx.menu?.addItem !== "function") return;
   const title = get_title(menu_ctx);
+  const hotkey = get_hotkey(menu_ctx);
   const icon = get_icon(menu_ctx);
   const disabled = get_disabled(menu_ctx);
   const order = get_menu_order(menu_ctx);
@@ -32157,7 +34313,7 @@ function add_item(menu_ctx) {
     item._menu_key = menu_ctx.menu_key;
     item._action_key = menu_ctx.action_key;
     item._order = order;
-    if (title) item.setTitle?.(title);
+    if (title) item.setTitle?.(build_menu_title(menu_ctx, item, title, hotkey));
     if (icon) item.setIcon?.(icon);
     item.setDisabled?.(disabled);
     item.onClick?.(async (event) => {
@@ -32165,6 +34321,50 @@ function add_item(menu_ctx) {
       return await menu_ctx.run({}, event);
     });
   });
+}
+function build_menu_title(menu_ctx, item, title, hotkey) {
+  if (!hotkey) return title;
+  const document_ref = item.dom?.ownerDocument || menu_ctx.menu.dom?.ownerDocument || globalThis.activeDocument || globalThis.document;
+  if (typeof document_ref?.createDocumentFragment !== "function" || typeof document_ref?.createElement !== "function") {
+    return `${title} (${hotkey})`;
+  }
+  const fragment = document_ref.createDocumentFragment();
+  const container = document_ref.createElement("span");
+  container.className = "smart-menu-action-title";
+  const shortcut = document_ref.createElement("span");
+  shortcut.className = "smart-menu-action-hotkey";
+  shortcut.textContent = hotkey;
+  container.append(title, " ", shortcut);
+  fragment.append(container);
+  return fragment;
+}
+function get_hotkey(menu_ctx) {
+  if (typeof menu_ctx.menu_spec.hotkey === "undefined") return get_command_hotkey(menu_ctx);
+  const label = get_value(menu_ctx.menu_spec.hotkey, menu_ctx);
+  return typeof label === "string" ? label : "";
+}
+function get_command_hotkey({ env, action_key, action_entry }) {
+  const command_ids = Object.keys(action_entry?.commands || {});
+  if (!command_ids.length) return "";
+  const plugins = /* @__PURE__ */ new Set([
+    env.main,
+    ...Object.values(env.smart_env_configs || {}).map((config) => config?.main)
+  ]);
+  for (const plugin of plugins) {
+    if (!plugin?.manifest?.id || plugin.env !== env) continue;
+    const registered = plugin._registered_command_actions;
+    const hotkeys = plugin.app?.hotkeyManager;
+    if (typeof registered?.get !== "function" || typeof hotkeys?.printHotkeyForCommand !== "function") continue;
+    for (const command_id of command_ids) {
+      if (registered.get(command_id) !== action_key) continue;
+      try {
+        const label = hotkeys.printHotkeyForCommand(`${plugin.manifest.id}:${command_id}`);
+        if (typeof label === "string" && label.trim()) return label;
+      } catch {
+      }
+    }
+  }
+  return "";
 }
 function add_separator(menu_ctx) {
   if (typeof menu_ctx.menu?.addSeparator !== "function") return;
@@ -32195,11 +34395,11 @@ function get_menu_order(menu_ctx) {
   );
 }
 function get_menu_spec(action_entry, menu_key) {
-  const menus35 = action_entry?.menus;
-  if (!menus35 || !Object.prototype.hasOwnProperty.call(menus35, menu_key)) {
+  const menus36 = action_entry?.menus;
+  if (!menus36 || !Object.prototype.hasOwnProperty.call(menus36, menu_key)) {
     return null;
   }
-  return normalize_menu_spec(menus35[menu_key]);
+  return normalize_menu_spec(menus36[menu_key]);
 }
 function normalize_menu_spec(menu_spec) {
   if (menu_spec === false || menu_spec === null || typeof menu_spec === "undefined") {
@@ -32237,136 +34437,373 @@ function is_object2(value) {
   return value && typeof value === "object" && !Array.isArray(value);
 }
 
+// node_modules/obsidian-smart-env/src/utils/register_native_menus.js
+var import_obsidian51 = require("obsidian");
+function register_native_menus(env) {
+  if (env._native_menus_teardown) return env._native_menus_teardown;
+  const { workspace, metadataCache: cache } = env.obsidian_app;
+  const menus36 = collect_native_menus(env);
+  const refs = /* @__PURE__ */ new Map();
+  const owners = /* @__PURE__ */ new Set();
+  const snapshots = /* @__PURE__ */ new WeakMap();
+  function remove(event) {
+    menus36.get(event).clear();
+    workspace.offref(refs.get(event));
+    refs.delete(event);
+  }
+  function teardown() {
+    for (const event of refs.keys()) remove(event);
+    delete env._native_menus_teardown;
+  }
+  try {
+    for (const [event, entries] of menus36) {
+      if (event === "link-menu" && (!(0, import_obsidian51.requireApiVersion)?.("1.16.1") || !cache?.getFirstLinkpathDest)) continue;
+      const events = (
+        /** @type {import('obsidian').Events} */
+        workspace
+      );
+      refs.set(event, events.on(event, (menu, ...args) => {
+        if (env.global_ref.smart_env !== env) return;
+        const native = get_native_context(env, snapshots, menu, event, args);
+        if (native) build_native_menu(env, "obsidian:" + event, menu, entries, native);
+      }));
+      for (const { plugin } of entries) {
+        if (plugin) owners.add(plugin);
+      }
+    }
+    for (const plugin of owners) {
+      plugin.register(() => {
+        for (const event of refs.keys()) {
+          const entries = menus36.get(event);
+          for (const entry of entries) {
+            if (entry.plugin === plugin) entries.delete(entry);
+          }
+          if (!entries.size) remove(event);
+        }
+      });
+    }
+  } catch (error) {
+    teardown();
+    throw error;
+  }
+  env._native_menus_teardown = teardown;
+  return teardown;
+}
+function get_native_context(env, snapshots, menu, event, args) {
+  const [target, origin, ...context] = args;
+  if (event === "editor-menu") return { editor: target, editor_ctx: origin };
+  if (event === "files-menu") {
+    if (!Array.isArray(target) || origin === "sync-history" || origin === "breadcrumb") return;
+    return { files: target, source: origin };
+  }
+  if (event !== "file-menu" && event !== "link-menu") return { args };
+  const source = event === "file-menu" ? origin : context.find((value) => typeof value === "string");
+  if (source === "sync-history") return;
+  if (event === "file-menu" && target instanceof import_obsidian51.TFolder) return { folder: target, source };
+  if (source === "breadcrumb") return;
+  let snapshot = snapshots.get(menu);
+  if (!snapshot) {
+    snapshot = {};
+    snapshots.set(menu, snapshot);
+    queueMicrotask(() => snapshots.delete(menu));
+  }
+  const { vault, metadataCache: cache } = env.obsidian_app;
+  let file = target;
+  const native = { source };
+  if (event === "link-menu") {
+    if (typeof target !== "string" || typeof origin !== "string") return;
+    if (snapshot.link?.text !== target || snapshot.link.origin !== origin) {
+      const path3 = get_link_path(target);
+      if (!path3 || !origin && /^\.{1,2}\//.test(path3)) return;
+      snapshot.link = { text: target, origin, path: path3, file: cache.getFirstLinkpathDest(path3, origin) };
+    }
+    const { path: path2 } = snapshot.link;
+    file = snapshot.link.file;
+    native.link_path = path2;
+    native.source_path = origin;
+    if (!file) {
+      native.is_current = () => !cache.getFirstLinkpathDest(path2, origin);
+      return native;
+    }
+  }
+  if (!(file instanceof import_obsidian51.TFile) || !file.path) return;
+  const path = file.path;
+  if (snapshot.file !== file || snapshot.path !== path) {
+    snapshot.file = file;
+    snapshot.path = path;
+    snapshot.live = vault.getAbstractFileByPath(path) === file;
+    snapshot.source = void 0;
+  }
+  if (!snapshot.live) return;
+  native.file = file;
+  native.is_current = () => file.path === path && vault.getAbstractFileByPath(path) === file;
+  native.get_source = () => {
+    const sources = env.smart_sources;
+    if (snapshot.source === void 0 || snapshot.sources !== sources) {
+      snapshot.sources = sources;
+      snapshot.source = read_source(sources, path);
+    }
+    const target2 = snapshot.source;
+    if (!target2) return null;
+    return {
+      ...native,
+      source_item: target2.item,
+      is_current() {
+        if (!native.is_current() || env.smart_sources !== sources) return false;
+        const current = read_source(sources, path);
+        return Boolean(current && (!target2.item || current.item === target2.item));
+      }
+    };
+  };
+  return native;
+}
+function read_source(sources, path) {
+  const item = sources?.get?.(path) ?? null;
+  if (item && (item.key !== path || item.deleted || item.is_gone)) return null;
+  if (item?.excluded ?? sources?.fs?.is_excluded?.(path)) return null;
+  return { item };
+}
+function get_link_path(link_text) {
+  const text = link_text.trim().replace(/^!?\[\[(.*)\]\]$/, "$1");
+  const target = text.split("|", 1)[0].trim();
+  if (!target || /^(?:[a-z][a-z\d+.-]*:|\/\/|\^)/i.test(target) || /[\[\]\r\n]/.test(target)) return "";
+  const path = (0, import_obsidian51.parseLinktext)(target).path.trim();
+  if (/(?:^|\/)\.{0,2}$/.test(path)) return "";
+  return path;
+}
+
 // node_modules/obsidian-smart-env/smart_env.js
-var MIN_COMPATIBLE_SMART_ENV_VERSION2 = "3.0.0";
 var SmartEnv2 = class extends SmartEnv {
   static version = package_default2.version;
+  static global_ref = globalThis;
+  global_ref = this.constructor.global_ref;
   constructor(opts = {}) {
-    super(opts);
+    super();
     this.plugin_states = {};
+    this.primary_main_key = opts.primary_main_key;
   }
-  /**
-   * Override to prevent loading outdated plugins
-   * ---
-   * This also stinks, replace in v3 (2026-03-31)
-   */
-  get config() {
-    const signature = this.compute_collections_version_signature();
-    if (this._config && signature === this._collections_version_signature) {
-      return this._config;
-    }
-    this._collections_version_signature = signature;
-    this._config = {};
-    const sorted_configs = Object.entries(this.smart_env_configs).sort(([a_key], [b_key]) => {
-      if (!this.primary_main_key) return 0;
-      if (a_key === this.primary_main_key) return -1;
-      if (b_key === this.primary_main_key) return 1;
-      return 0;
-    });
-    for (const [key, rec] of sorted_configs) {
-      if (!rec?.main) {
-        console.warn(`SmartEnv: '${key}' unloaded, skipping`);
-        delete this.smart_env_configs[key];
-        continue;
-      }
-      if (!rec?.opts) {
-        console.warn(`SmartEnv: '${key}' opts missing, skipping`);
-        continue;
-      }
-      if (!is_supported_smart_env_version(rec.opts.version)) {
-        delete this.smart_env_configs[key];
-        continue;
-      }
-      merge_env_config(
-        this._config,
-        deep_clone_config(normalize_opts(rec.opts))
-      );
-    }
-    return this._config;
+  static get global_env() {
+    return this.global_ref.smart_env;
   }
-  /**
-   * Creates and initializes a SmartEnv instance tailored for Obsidian.
-   * @deprecated 2026-03-31 This code is so stinky I cringe. It will be replaced in next major version. Continue using but expect replacement. Do not depend on returned SmartEnv instance.
-   * @param {Object} plugin - The Obsidian plugin instance.
-   * @param {Object} [env_config] - Required environment configuration object.
-   * @returns {Promise<SmartEnv>} The initialized SmartEnv instance.
-   */
+  static set global_env(env) {
+    this.global_ref.smart_env = env;
+  }
+  static get is_locked() {
+    const env = this.global_env;
+    return Boolean(env && (env.state !== "init" || env._init_promise !== void 0)) || Object.getOwnPropertyDescriptor(this.global_ref, "smart_env")?.configurable === false;
+  }
+  // A scope can outlive the bundle that created it. Follow the shared host reference.
+  static create_env_getter(scope) {
+    Object.defineProperty(scope, "env", { configurable: true, get: () => this.global_env });
+  }
+  create_env_getter(scope) {
+    this.constructor.create_env_getter(scope);
+  }
+  // Separate plugin bundles share this registry across Core and Pro supersession.
+  static get smart_env_configs() {
+    return this.global_ref.smart_env_configs ??= {};
+  }
+  get smart_env_configs() {
+    return this.constructor.smart_env_configs;
+  }
+  static get mains() {
+    return Object.keys(this.smart_env_configs);
+  }
+  get mains() {
+    return this.constructor.mains;
+  }
+  // Native ownership follows registration order, independent of merge priority.
+  get main() {
+    return Object.values(this.smart_env_configs).find(is_supported_plugin)?.main;
+  }
+  build_config() {
+    return build_plugin_config(this.smart_env_configs, this.primary_main_key);
+  }
+  /** Register synchronously so Obsidian can restore views before layout readiness. */
   static create(plugin, env_config) {
-    handle_outdated_plugins();
     if (!plugin) throw new Error("SmartEnv.create: 'plugin' parameter is required.");
     if (!env_config) throw new Error("SmartEnv.create: 'env_config' parameter is required.");
-    env_config.version = this.version;
+    const existing_env = this.global_env;
+    if (existing_env && this.is_locked) {
+      handle_env_load_attempt_after_loaded(existing_env, plugin);
+      this.create_env_getter(plugin);
+      return Promise.resolve(existing_env);
+    }
     add_smart_chat_icon();
     add_smart_connections_icon();
     add_smart_lookup_icon();
     add_smart_icons();
+    env_config.version = this.version;
     const opts = merge_env_config(env_config, default_config_default);
+    (opts.collections ??= {}).smart_components ??= { class: LegacyComponentFallback };
     opts.env_path = "";
-    const existing_env = this.global_env;
-    if (existing_env && (existing_env.state === "loaded" || is_global_env_locked2(this.global_ref))) {
-      handle_env_load_attempt_after_loaded(existing_env);
-      this.create_env_getter(plugin);
-      return existing_env;
-    }
-    if (existing_env && existing_env.state !== "init") {
-      const is_newer_env = compare_versions(this.version, existing_env.constructor?.version) > 0;
-      if (is_newer_env) {
-        console.warn(
-          "SmartEnv: Superseding environment before load lock because a newer SmartEnv version is available",
-          `${this.version} > ${existing_env.constructor?.version}`
-        );
+    let env = existing_env;
+    if (!env || prefer_runtime(this, env)) {
+      env = new this();
+      if (existing_env) {
+        clearTimeout(existing_env.load_timeout);
+        existing_env.state = "superceded";
+        existing_env._native_menus_teardown?.();
       }
+      this.global_env = env;
     }
-    const create_promise = super.create(plugin, opts);
-    this.global_env?.register_env_item_views?.();
-    return create_promise.then((env) => {
-      clearTimeout(env.load_timeout);
-      env.load_timeout = null;
-      if (!env._startup_load_registration) {
-        env._startup_load_registration = true;
-        plugin.app.workspace.onLayoutReady(async () => {
-          if (env.state !== "init") {
-            console.warn(`Skipping SmartEnv (v${env.constructor.version}) load on layout ready; env.state: "${env.state}".`);
-            return;
-          }
-          const continue_load = await env.before_load();
-          if (continue_load === false) {
-            console.warn("SmartEnv before_load returned false, skipping load.");
-            return;
-          }
-          await env.load();
-        });
+    const key = this.add_main(plugin, opts);
+    if (existing_env && env !== existing_env) env.primary_main_key = key;
+    env.register_env_item_views?.();
+    if (!env.on_layout_ready || env._startup_load_registration) return Promise.resolve(env);
+    env._startup_load_registration = Promise.resolve().then(() => new Promise((resolve, reject) => {
+      plugin.app.workspace.onLayoutReady(() => {
+        try {
+          env.on_layout_ready();
+          resolve();
+        } catch (error) {
+          reject(error);
+        }
+      });
+    }));
+    env._startup_load_registration.catch((error) => {
+      if (env._load_promise) return;
+      env.state = "load_error";
+      env._load_promise = env._startup_load_registration;
+      env._resolve_load?.();
+      console.error(error);
+    });
+    return Promise.resolve(env);
+  }
+  static add_main(plugin, opts) {
+    const env = this.global_env;
+    this.create_env_getter(plugin);
+    if (this.is_locked) {
+      handle_env_load_attempt_after_loaded(env, plugin);
+      return;
+    }
+    const key = camel_case_to_snake_case(plugin.constructor.name);
+    this.smart_env_configs[key] = { main: plugin, opts };
+    invalidate_plugin_config(env);
+    plugin.register?.(() => {
+      if (this.smart_env_configs[key]?.main !== plugin) return;
+      const host = this.global_env;
+      const transfer_commands = host?.main === plugin && plugin._registered_command_actions?.size;
+      delete this.smart_env_configs[key];
+      if (host?.[key] === plugin) delete host[key];
+      invalidate_plugin_config(host);
+      if (host && !host.main && Object.getOwnPropertyDescriptor(this.global_ref, "smart_env")?.configurable) {
+        host.state = "superceded";
+        delete this.global_ref.smart_env;
       }
-      return env;
+      if (transfer_commands) host.main?.register_command_actions?.();
+    });
+    return key;
+  }
+  // During rollout, plugins that register controls after readiness still need
+  // automatic desktop loading. All contributors must opt in before we can defer.
+  // When all supported bundles register onload, remove this gate,
+  // both command registration fallbacks and the three-second delay together.
+  get defer_loading() {
+    return Object.values(this.smart_env_configs).every(({ main }) => main.register_actions_onload);
+  }
+  // A dormant host may be replaced. Once initialization starts, even an older
+  // bundle must see the shared registration lock before the first await.
+  close_registration() {
+    if (this.global_ref.smart_env !== this) return;
+    if (Object.getOwnPropertyDescriptor(this.global_ref, "smart_env")?.configurable !== false) {
+      Object.defineProperty(this.global_ref, "smart_env", {
+        get: () => this,
+        set: () => this.handle_env_load_attempt_after_loaded(),
+        configurable: false
+      });
+    }
+    void this.config;
+  }
+  // Older bundles emit a restart event even before EventLogs subscribes.
+  get events() {
+    const events = super.events;
+    events.on("smart_env:restart_required", (event) => {
+      if (!this.event_logs || this.event_logs.pending_events) show_restart_notice(event.message);
+    });
+    return events;
+  }
+  init() {
+    this.close_registration();
+    return super.init();
+  }
+  load() {
+    this.close_registration();
+    const loading = super.load();
+    this._resolve_load?.();
+    return loading;
+  }
+  invalidate_config() {
+    if (!this.constructor.is_locked) super.invalidate_config();
+    if ((this.state === "init" || this.state === "loading") && !this.main) this.state = "superceded";
+  }
+  async prepare_data_dir() {
+    await this._startup_load_registration;
+    await this.wait_for_obsidian_sync();
+  }
+  async init_collections(config) {
+    await super.init_collections(config);
+    if (this.state !== "loaded") await super.load_collections({ event_logs: this.collections.event_logs });
+  }
+  async run_load() {
+    this.events.emit("smart_env:loading");
+    if (this._init_promise) await this._init_promise.catch(() => this.init());
+    else if (this.obsidian_app.workspace.layoutReady === false) await this.init();
+    await this.init_smart_secrets();
+    return super.run_load();
+  }
+  // Store access and full loading share one OAuth migration, independent of vault data.
+  init_smart_secrets() {
+    return this._smart_secrets_promise ??= Promise.resolve(this._startup_load_registration).then(async () => {
+      if (this.global_ref.smart_env !== this || this.state === "superceded") return;
+      if (!this.smart_secrets) await SmartSecrets.create(this, { adapter: ObsidianSecretsAdapter });
+      migrate_legacy_oauth_tokens(this);
+      return this.smart_secrets;
+    }).catch((error) => {
+      this._smart_secrets_promise = null;
+      throw error;
     });
   }
-  async before_load() {
-    this.run_migrations();
+  get_secret_by_id(secret_id) {
+    if (!secret_id) return null;
+    return this.smart_secrets.get_by_id(secret_id);
+  }
+  on_layout_ready() {
+    const { plugin, global_ref } = this;
+    if (global_ref.smart_env !== this || !plugin) return;
+    this.close_registration();
+    handle_outdated_plugins();
     this.register_notification_dispatchers();
     this.register_env_item_views();
     this.register_env_settings_tab();
-    this.main?.register_command_actions?.();
+    if (!plugin.register_actions_onload) plugin.register_command_actions?.();
     if (typeof this._onboarding_events_teardown !== "function") {
       this._onboarding_events_teardown = register_first_of_event_notifications(this);
     }
-    const protocol_handlers = this.plugin.app.workspace.protocolHandlers || this.plugin.app.workspace.protocolHandler?.handlers;
+    const app2 = plugin.app;
+    const protocol_handlers = app2.workspace.protocolHandlers || app2.workspace.protocolHandler?.handlers;
     if (!protocol_handlers.has("smart-plugins/callback")) {
-      this.plugin.registerObsidianProtocolHandler("smart-plugins/callback", async (params) => {
-        await this.handle_smart_plugins_oauth_callback(params);
+      plugin.registerObsidianProtocolHandler("smart-plugins/callback", async (params) => {
+        const env = global_ref.smart_env;
+        if (env?.obsidian_app === app2) await env.handle_smart_plugins_oauth_callback(params);
       });
     }
-    if (import_obsidian50.Platform.isDesktop) this.register_status_bar();
-    if (import_obsidian50.Platform.isMobile && this.state !== "loaded") {
-      const frag = this.smart_view.create_doc_fragment(
-        "<div><p>Smart Environment loading deferred on mobile.</p><button>Load Smart Environment</button></div>"
-      );
-      frag.querySelector("button").addEventListener("click", () => {
-        this.start_mobile_env_load({ source: "mobile_deferred_notice" });
-      });
-      new import_obsidian50.Notice(frag, 0);
-      return false;
+    if (import_obsidian52.Platform.isDesktop) this.register_status_bar();
+    if (this.state !== "init") return;
+    if (!import_obsidian52.Platform.isMobile && !this.defer_loading) {
+      return this.load().catch((error) => console.error("Error loading SmartEnv:", error));
     }
-    return true;
+    this.init().then(() => {
+      if (!import_obsidian52.Platform.isMobile || this.state !== "init" || global_ref.smart_env !== this) return;
+      this.events.emit("smart_env:mobile_load_deferred", {
+        level: "info",
+        message: "Smart Environment loading deferred on mobile.",
+        btn_text: "Load Smart Environment",
+        btn_callback: "smart_env:load_mobile_requested",
+        btn_event_key: "smart_env:load_mobile_requested",
+        timeout_ms: 0
+      });
+    }).catch((error) => console.error("Error preparing SmartEnv:", error));
   }
   async after_load() {
     this.smart_sources?.register_source_watchers?.(this.smart_sources);
@@ -32377,19 +34814,26 @@ var SmartEnv2 = class extends SmartEnv {
         this.handle_embedding_model_change();
       });
     }
-    if (this._config.collections.smart_completions?.completion_adapters?.SmartCompletionVariableAdapter) {
-      register_completion_variable_adapter_replacements(this._config.collections.smart_completions.completion_adapters.SmartCompletionVariableAdapter);
-    }
+    const variable_adapter = this.config.collections?.smart_completions?.completion_adapters?.SmartCompletionVariableAdapter;
+    if (variable_adapter) register_completion_variable_adapter_replacements(variable_adapter);
     this.register_configured_modals();
     this.refresh_status_bar();
-    this.main?.register_command_actions?.();
-    this.mains.forEach((main_key) => {
-      const plugin_id = this.smart_env_configs[main_key]?.main?.manifest?.id || "unknown-plugin";
-      this.plugin_states[plugin_id] = "loaded";
-    });
-    if (!this._registered_ctx_menu_actions) {
-      this._registered_ctx_menu_actions = true;
+    if (!this.main?.register_actions_onload) this.main?.register_command_actions?.();
+  }
+  publish_loaded() {
+    if (this.state !== "loading" || this.global_ref.smart_env !== this) return;
+    register_native_menus(this);
+    super.publish_loaded();
+    for (const { main } of Object.values(this.smart_env_configs)) {
+      const id = main.manifest?.id || "unknown-plugin";
+      if (this.plugin_states[id] !== "deferred") this.plugin_states[id] = "loaded";
     }
+  }
+  /** Loaded waiters share a passive check. Named aliases can be ready earlier. */
+  static wait_for({ main } = {}) {
+    const env = this.global_env;
+    if (main || !env) return wait_for_host(this, main);
+    return env._ready_wait ??= wait_for_host(this);
   }
   handle_env_load_attempt_after_loaded() {
     handle_env_load_attempt_after_loaded(this);
@@ -32423,6 +34867,8 @@ var SmartEnv2 = class extends SmartEnv {
   }
   unload() {
     console.warn("Unloading SmartEnv");
+    this._native_menus_teardown?.();
+    delete this._smart_plugins_oauth_state;
     this._embedding_model_change_unsubscribe?.();
     this._embedding_model_change_unsubscribe = null;
     this._embedding_model_change_id = (this._embedding_model_change_id || 0) + 1;
@@ -32462,42 +34908,51 @@ var SmartEnv2 = class extends SmartEnv {
     this.events.on("notifications_feed_modal:open", () => {
       this.open_notifications_feed_modal?.();
     });
-    this.events.on("smart_plugins:browse", () => {
-      this.browse_smart_plugins?.();
+    this.events.on("smart_plugins:browse", (event) => {
+      this.browse_smart_plugins(event?.event_source).catch((error) => {
+        console.error("Failed to open Smart Plugins:", error);
+        new import_obsidian52.Notice("Smart Plugins could not open. Try again.");
+      });
     });
     this.events.on("smart_env:load_mobile_requested", () => {
-      this.start_mobile_env_load({ source: "native_notice_button" });
+      this.start_mobile_env_load({ source: "native_notice_button" }).catch((error) => console.error("Error loading SmartEnv:", error));
     });
   }
   /**
-   * Register environment-owned item views once per environment instance.
-   * A superseding SmartEnv replaces the view class without duplicating its event listener.
+   * Register the native view before layout. Bind its open event once the owner is known.
+   * @param {{register_event?: boolean}} [opts] Let a new owner bind the event at layout.
    * @returns {void}
    */
-  register_env_item_views() {
+  register_env_item_views({ register_event = false } = {}) {
     const plugin = this.main;
     if (!plugin?.registerView) return;
-    if (!(this._registered_env_item_views instanceof Set)) {
-      this._registered_env_item_views = /* @__PURE__ */ new Set();
-    }
-    const plugin_key = plugin.manifest?.id || "unknown-plugin";
-    const view_classes = [EnvStatusView];
-    view_classes.forEach((ViewClass) => {
-      const registration_key = `${plugin_key}:${ViewClass.view_type}`;
-      const helpers_registered = this._registered_env_item_views.has(registration_key);
-      const view_registered = Boolean(plugin.app.viewRegistry?.viewByType?.[ViewClass.view_type]);
-      if (helpers_registered && view_registered) return;
-      try {
-        const skip_helpers = helpers_registered || view_registered;
-        ViewClass.register_item_view(plugin, {
-          skip_command_registration: true,
-          skip_event_registration: skip_helpers
+    const view_registered = plugin.app.viewRegistry?.viewByType?.[EnvStatusView.view_type];
+    if (view_registered && this._env_status_owners?.has(plugin)) return;
+    try {
+      const { event_name, open_method_name } = EnvStatusView.register_item_view(plugin, {
+        skip_command_registration: true,
+        skip_event_registration: !register_event
+      });
+      if (!view_registered && !this._env_status_owners && !register_event) {
+        const { global_ref } = this;
+        plugin.app.workspace.onLayoutReady(() => {
+          const env = global_ref.smart_env;
+          if (!env?.main || env._status_view_subscription) return;
+          if (!env.main[open_method_name]) return env.register_env_item_views({ register_event: true });
+          try {
+            env._status_view_subscription = env.events.on(event_name, (params) => {
+              if (env.main) env.open_env_status_view(params);
+            });
+          } catch (error) {
+            console.error(error);
+          }
         });
-        this._registered_env_item_views.add(registration_key);
-      } catch (error) {
-        console.error(`Failed to register item view "${ViewClass.view_type}"`, error);
       }
-    });
+      this._env_status_owners ??= /* @__PURE__ */ new WeakSet();
+      this._env_status_owners.add(plugin);
+    } catch (error) {
+      console.error(`Failed to register item view "${EnvStatusView.view_type}"`, error);
+    }
   }
   /**
    * Open the mobile-friendly status view item view.
@@ -32520,29 +34975,22 @@ var SmartEnv2 = class extends SmartEnv {
    * @param {boolean} [params.open_progress_view=true]
    * @returns {Promise<SmartEnv>|SmartEnv}
    */
-  async start_mobile_env_load(params = {}) {
+  start_mobile_env_load(params = {}) {
     const {
       open_progress_view = true
     } = params;
     if (open_progress_view) {
       this.open_env_status_view({ active: true });
     }
-    if (this.state === "loaded") {
-      this.refresh_status_bar();
-      return this;
-    }
-    if (this.state === "loading" && this._load_promise) {
-      return this._load_promise;
-    }
-    await this.load();
-    return this;
+    if (this.state === "loaded") this.refresh_status_bar();
+    return this.load();
   }
   /**
    * Register every modal declared in config that exposes a static register_modal helper.
    * @returns {void}
    */
   register_configured_modals() {
-    const modal_entries = Object.entries(this._config?.modals || {});
+    const modal_entries = Object.entries(this.config.modals || {});
     if (!this._registered_modal_keys) {
       this._registered_modal_keys = /* @__PURE__ */ new Set();
     }
@@ -32646,7 +35094,7 @@ var SmartEnv2 = class extends SmartEnv {
   get notices() {
     if (!this._notices) {
       this._notices = new SmartNotices(this, {
-        adapter: import_obsidian50.Notice
+        adapter: import_obsidian52.Notice
       });
     }
     return this._notices;
@@ -32657,8 +35105,14 @@ var SmartEnv2 = class extends SmartEnv {
    * @param {Object} params - The URL parameters from the OAuth callback.
    */
   async handle_smart_plugins_oauth_callback(params) {
-    const code = params.code;
+    const { code, state } = params;
+    const app2 = this.obsidian_app;
+    if (!state || state !== this._smart_plugins_oauth_state || !is_current_plugin_env(this, app2)) return;
+    const attempt = Symbol();
+    this._smart_plugins_oauth_state = attempt;
+    const current = () => this._smart_plugins_oauth_state === attempt && is_current_plugin_env(this, app2);
     if (!code) {
+      delete this._smart_plugins_oauth_state;
       this.events.emit("smart_plugins_oauth_failed", {
         level: "error",
         message: "No OAuth code provided in URL. Login failed.",
@@ -32667,9 +35121,10 @@ var SmartEnv2 = class extends SmartEnv {
       return;
     }
     try {
-      await exchange_code_for_tokens(code, this.plugin);
-      this.events.emit("smart_plugins_oauth_completed");
+      await exchange_code_for_tokens(code, this, current);
+      if (current()) this.events.emit("smart_plugins_oauth_completed");
     } catch (err) {
+      if (!current()) return;
       console.error("OAuth callback error", err);
       this.events.emit("smart_plugins_oauth_failed", {
         level: "error",
@@ -32677,6 +35132,8 @@ var SmartEnv2 = class extends SmartEnv {
         details: err.stack || "",
         event_source: "handle_smart_plugins_oauth_callback"
       });
+    } finally {
+      if (this._smart_plugins_oauth_state === attempt) delete this._smart_plugins_oauth_state;
     }
   }
   /**
@@ -32693,8 +35150,14 @@ var SmartEnv2 = class extends SmartEnv {
   }
   // WAIT FOR OBSIDIAN SYNC
   async ready_to_load_collections() {
-    await new Promise((r) => setTimeout(r, 3e3));
+    for (const [key, { main }] of Object.entries(this.smart_env_configs)) {
+      this[key] = main;
+    }
+    if (!this.defer_loading) await new Promise((r) => setTimeout(r, 3e3));
     await this.wait_for_obsidian_sync();
+    let sources = this.smart_sources;
+    while (sources && !Object.hasOwn(sources, "init_fs")) sources = Object.getPrototypeOf(sources);
+    if (sources && Object.hasOwn(sources, "init_items")) await this.fs.load_files();
   }
   async wait_for_obsidian_sync() {
     while (this.obsidian_is_syncing) {
@@ -32714,32 +35177,27 @@ var SmartEnv2 = class extends SmartEnv {
     return this.plugin?.app ?? window.app;
   }
   open_notifications_feed_modal(params = {}) {
+    if (this.collections.event_logs !== "loaded") return this.open_env_status_view();
     const NotificationsModalClass = this.config.modals.notifications_feed_modal.class;
     const modal = new NotificationsModalClass(this.obsidian_app, this, params);
     modal.open();
   }
   open_milestones_modal() {
+    if (this.collections.event_logs !== "loaded") return this.open_env_status_view();
     const MilestonesModalClass = this.config.modals.milestones_modal.class;
     const modal = new MilestonesModalClass(this.obsidian_app, this);
     modal.open();
   }
-  browse_smart_plugins() {
+  async browse_smart_plugins(event_source = "") {
+    if (this.state === "load_error") return this.open_env_status_view();
+    await this.init_smart_secrets();
+    if (this.global_ref.smart_env !== this || this.state === "superceded") return;
+    if (this.state === "load_error") return this.open_env_status_view();
     if (document.querySelector(".smart-env-pro-plugins-modal")) return;
     const BrowseSmartPluginsClass = this.config?.modals?.browse_plugins_modal?.class;
     if (typeof BrowseSmartPluginsClass !== "function") return;
-    const modal = new BrowseSmartPluginsClass(this.obsidian_app, this);
+    const modal = new BrowseSmartPluginsClass(this.obsidian_app, this, event_source);
     modal.open();
-  }
-  run_migrations() {
-    remove_smart_plugins_plugin({ app: this.plugin.app, plugin_ids: ["smart-plugins"] });
-    remove_smart_plugins_plugin({ app: this.plugin.app, plugin_ids: ["smart-editor"] });
-    remove_smart_plugins_plugin({ app: this.plugin.app, plugin_ids: ["smart-sources"] });
-    remove_smart_plugins_plugin({ app: this.plugin.app, plugin_ids: ["smart-claude"] });
-    remove_smart_plugins_plugin({ app: this.plugin.app, plugin_ids: ["smart-gemini"] });
-    remove_smart_plugins_plugin({ app: this.plugin.app, plugin_ids: ["smart-deepseek"] });
-    remove_smart_plugins_plugin({ app: this.plugin.app, plugin_ids: ["smart-perplexity"] });
-    remove_smart_plugins_plugin({ app: this.plugin.app, plugin_ids: ["smart-grok"] });
-    remove_smart_plugins_plugin({ app: this.plugin.app, plugin_ids: ["smart-aistudio"] });
   }
   // Detect Existing Smart Environment Settings Tab
   get env_settings_tab() {
@@ -32762,67 +35220,40 @@ function download_json(json, filename) {
   document.body.removeChild(anchor);
   URL.revokeObjectURL(url);
 }
-function handle_env_load_attempt_after_loaded(env) {
-  console.warn("Received attempt to load another SmartEnv after one has already loaded");
-  const deferred_smart_plugins = Object.keys(env.plugin.app.plugins.plugins || {}).reduce((acc, plugin_id) => {
-    if (plugin_id.startsWith("smart-") && env.plugin_states?.[plugin_id] !== "loaded" && env.main?.manifest?.id !== plugin_id) {
-      acc[plugin_id] = "deferred";
-    }
-    return acc;
-  }, {});
-  env.plugin_states = {
-    ...env.plugin_states,
-    ...deferred_smart_plugins
-  };
-  const notice_message = `Smart Plugins waiting to load. Restart Obsidian to load ${Object.keys(deferred_smart_plugins).join(", ")} into the Smart Environment.`;
-  if (is_supported_smart_env_version(env.constructor.version)) {
-    env.events.emit("smart_env:restart_required", {
-      level: "attention",
-      message: notice_message,
-      event_source: "SmartEnv.create",
-      btn_text: "Restart Obsidian",
-      btn_callback: "app:reload",
-      timeout: 1e4
-      // 10 seconds
-    });
-  } else {
-    const notice_frag = document.createDocumentFragment();
-    notice_frag.createEl("p", { text: notice_message });
-    notice_frag.createEl("button", { text: "Restart Obsidian" }).addEventListener("click", (e) => {
-      app.commands.executeCommandById("app:reload");
-      e.target.textContent = "Reloading...";
-    });
-    new import_obsidian50.Notice(notice_frag, 0);
+function handle_env_load_attempt_after_loaded(env, plugin_instance) {
+  console.warn("SmartEnv registration deferred until restart");
+  const plugin_id = plugin_instance?.manifest?.id;
+  if (plugin_instance) {
+    if (!plugin_id || env.main === plugin_instance) return;
+    if (Object.values(env.smart_env_configs || {}).some((rec) => rec?.main === plugin_instance)) return;
+    const registered = plugin_instance.app?.plugins?.plugins?.[plugin_id];
+    if (registered && registered !== plugin_instance && registered._loaded !== false) return;
+    env.plugin_states ??= {};
+    env.plugin_states[plugin_id] = "deferred";
   }
-  console.log("Unloading deferred Smart Plugins:", Object.keys(deferred_smart_plugins));
-  Object.keys(deferred_smart_plugins).forEach((plugin_id) => {
-    const plugin_instance = env.plugin.app.plugins.plugins[plugin_id];
-    if (plugin_instance) {
-      setTimeout(() => {
-        try {
-          console.log(`Unloading deferred plugin "${plugin_id}"`, plugin_instance);
-          plugin_instance._loaded = true;
-          plugin_instance.unload();
-        } catch (error) {
-          console.warn(`Error unloading deferred plugin "${plugin_id}" during load attempt of new SmartEnv. This should resolve itself after restart.`, error);
-        }
-      }, 3e3);
-    } else {
-      console.warn(`Plugin "${plugin_id}" not found during unload attempt of deferred plugins. This should resolve itself after restart.`);
+  show_restart_notice(`Restart Obsidian to load ${plugin_id || "new plugins"} into the Smart Environment.`);
+  if (!plugin_instance) return;
+  setTimeout(() => {
+    if (plugin_instance.app?.plugins?.plugins?.[plugin_id] !== plugin_instance) return;
+    if (env.plugin_states?.[plugin_id] !== "deferred" || plugin_instance._loaded === false) return;
+    try {
+      plugin_instance.unload();
+    } catch (error) {
+      console.warn(`Error unloading deferred plugin "${plugin_id}" during load attempt of new SmartEnv. This should resolve itself after restart.`, error);
     }
+  }, 3e3);
+}
+function show_restart_notice(message) {
+  const notice_frag = document.createDocumentFragment();
+  notice_frag.createEl("p", { text: message });
+  notice_frag.createEl("button", { text: "Restart Obsidian" }).addEventListener("click", (e) => {
+    app.commands.executeCommandById("app:reload");
+    e.target.textContent = "Reloading...";
   });
+  new import_obsidian52.Notice(notice_frag, 0);
 }
 function handle_outdated_plugins() {
   const smart_plugin_ids = Array.from(app.plugins.enabledPlugins).filter((id) => id.startsWith("smart-"));
-  const all_enabled_initialized = smart_plugin_ids.every((plugin_id) => {
-    return app.plugins.plugins[plugin_id];
-  });
-  if (!all_enabled_initialized) {
-    setTimeout(() => {
-      handle_outdated_plugins();
-    }, 1);
-    return;
-  }
   const outdated_smart_plugins = smart_plugin_ids.reduce((acc, plugin_id) => {
     const plugin_instance = app.plugins.plugins[plugin_id];
     if (plugin_instance?.SmartEnv?.version && !is_supported_smart_env_version(plugin_instance.SmartEnv.version)) {
@@ -32843,14 +35274,14 @@ function handle_outdated_plugins() {
       event_source: "outdated_env_notice_button"
     });
   });
-  new import_obsidian50.Notice(notice_frag, 0);
+  new import_obsidian52.Notice(notice_frag, 0);
   Object.keys(outdated_smart_plugins).forEach((plugin_id) => {
     const plugin_instance = app.plugins.plugins[plugin_id];
     if (plugin_instance) {
       setTimeout(() => {
         try {
+          if (app.plugins.plugins[plugin_id] !== plugin_instance || plugin_instance._loaded === false) return;
           console.log(`Unloading outdated plugin "${plugin_id}"`, plugin_instance);
-          plugin_instance._loaded = true;
           plugin_instance.unload();
         } catch (error) {
           console.warn(`Error unloading outdated plugin "${plugin_id}" during load attempt of new SmartEnv. This should resolve itself after restart.`, error);
@@ -32861,552 +35292,318 @@ function handle_outdated_plugins() {
     }
   });
 }
-function is_global_env_locked2(global_ref) {
-  return Object.getOwnPropertyDescriptor(global_ref, "smart_env")?.configurable === false;
-}
-function is_supported_smart_env_version(version4) {
-  return compare_versions(version4, MIN_COMPATIBLE_SMART_ENV_VERSION2) >= 0;
-}
-
-// node_modules/obsidian-smart-env/src/views/smart_plugin_settings_tab.js
-var import_obsidian51 = require("obsidian");
-var SmartPluginSettingsTab = class extends import_obsidian51.PluginSettingTab {
-  constructor(app2, plugin, icon = "smart-connections") {
-    super(app2, plugin, icon);
-    this.plugin = plugin;
-    this.header_container = null;
-    this.plugin_container = null;
-    this.global_settings_container = null;
-    this.plugin?.env?.create_env_getter?.(this);
-    if (!this.icon && icon) this.icon = icon;
-    this.name = this.name.replace("Smart ", " ");
-  }
-  get smart_view() {
-    return this.env?.smart_view;
-  }
-  async display() {
-    await this.render();
-  }
-  async render() {
-    this.containerEl.empty();
-    if (!this.env || ["init", "loading"].includes(this.env.state)) {
-      render_pre_env_load(this);
-      await this.env.constructor.wait_for({ loaded: true });
+async function wait_for_host(Env, main) {
+  let env = Env.global_env;
+  const initial = env;
+  let loading;
+  while (!env || !(main ? env[main] : env.state === "loaded")) {
+    if (!main && env?.state === "loading" && loading !== env) {
+      loading = env;
+      if (env !== initial || !env.init) {
+        try {
+          initial?.events?.emit("smart_env:loading");
+        } catch (error) {
+          console.error(error);
+        }
+      }
     }
-    if (this.env.plugin_states?.[this.plugin?.manifest?.id] === "deferred") {
-      this.containerEl.createDiv({ text: "Restart Obsidian to load this plugin into the Smart Environment." });
-      const button = this.containerEl.createEl("button", { text: "Restart Obsidian" });
-      button.addEventListener("click", () => {
-        window.location.reload();
+    if (env?.state === "superceded") return new Promise(() => {
+    });
+    if (env?.state === "load_error") {
+      await env._load_promise;
+      throw new Error("SmartEnv failed to load.");
+    }
+    if (!main && env?.close_registration && Env.is_locked) {
+      if (env._load_promise) await env._load_promise;
+      else await (env._load_start ??= new Promise((resolve) => {
+        env._resolve_load = resolve;
+      }));
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, main ? 1e3 : 100));
+    }
+    const next_env = Env.global_env;
+    if (env && env !== next_env) {
+      delete env._ready_wait;
+      if (!next_env) return new Promise(() => {
       });
-      return;
     }
-    this.prepare_layout();
-    await this.render_header(this.header_container);
-    await this.render_plugin_settings(this.plugin_container);
-    await this.render_global_settings(this.global_settings_container);
+    env = next_env;
   }
-  prepare_layout() {
-    this.smart_view.apply_style_sheet(settings_default);
-    this.containerEl.empty();
-    this.header_container = this.containerEl.createDiv({ cls: "smart-plugin-settings-header" });
-    this.plugin_container = this.containerEl.createDiv({ cls: "smart-plugin-settings-main" });
-    this.global_settings_container = this.containerEl.createDiv({ cls: "smart-plugin-settings-env" });
-    this.pro_plugins_container = this.containerEl.createDiv({ cls: "smart-plugin-settings-pro-plugins" });
+  if (env.state === "loaded" && env.on_layout_ready && env._load_promise) return env._load_promise;
+  if (env.state === "loaded" && !env._native_menus_teardown) register_native_menus(env);
+  return env;
+}
+function prefer_runtime(candidate, current) {
+  if (Boolean(candidate.is_pro) !== Boolean(current.is_pro)) return Boolean(candidate.is_pro);
+  return compare_versions(candidate.version, current.constructor.version) > 0;
+}
+var LegacyComponentFallback = class {
+  static init(env) {
+    env.smart_components = new this(env);
   }
-  /**
-   * @abstract
-   */
-  async render_header(container) {
+  constructor(env) {
+    this.render_component = SmartEnv.prototype.render_component.bind(env);
   }
-  /**
-   * @abstract
-   */
-  async render_plugin_settings(container) {
+  init() {
   }
-  async render_global_settings(container) {
-    if (!container) return;
-    container.empty?.();
-    if (!this.env) return;
-    const settings_item_div = container.createDiv({ cls: "setting-item" });
-    const info_div = settings_item_div.createDiv({ cls: "setting-item-info" });
-    info_div.createDiv({ cls: "setting-item-name", text: "Smart Environment" });
-    info_div.createDiv({
-      cls: "setting-item-description",
-      text: "Manage global settings in the dedicated Smart Environment settings tab."
-    });
-    const control_div = settings_item_div.createDiv({ cls: "setting-item-control" });
-    const button = control_div.createEl("button", { text: "Open settings" });
-    button.addEventListener("click", () => {
-      this.app.setting.openTabById("smart-environment");
-    });
-    render_plugin_store_setting(this, this.pro_plugins_container);
-  }
-  async render_component(name, scope, params = {}) {
-    return await this.env.smart_components.render_component(name, scope, params);
+  process_load_queue() {
   }
 };
+function invalidate_plugin_config(env) {
+  if (env?.invalidate_config) env.invalidate_config();
+  else if (env) env._config = null;
+}
 
 // node_modules/obsidian-smart-env/smart_plugin.js
-var import_obsidian52 = require("obsidian");
+var import_obsidian54 = require("obsidian");
 
-// node_modules/obsidian-smart-env/src/utils/command_actions.js
-function register_command_actions(plugin) {
+// node_modules/obsidian-smart-env/src/utils/native_placement.js
+function native_action_pending(plugin, entry, spec) {
+  const state = plugin?.env?.state;
+  return plugin?.register_actions_onload && state && state !== "loaded" && !(spec.before_load && !entry.action_scope?.collection_key);
+}
+async function run_after_load(plugin, run) {
+  const env = await plugin.ensure_loaded();
+  if (env?.state !== "loaded" || plugin.env !== env) return false;
+  return run();
+}
+function register_native_placements(plugin, placement2) {
   const { env, app: app2 } = plugin;
+  if (env?.plugin_states?.[plugin.manifest?.id] === "deferred") return;
   const actions = env?.config?.actions;
+  const { field, source, noun = source, normalize, add } = placement2;
+  const label = humanize2(source);
   if (!is_object3(actions)) {
-    throw new Error(
-      "Command actions require converged env.config.actions."
-    );
+    throw new Error(`${label} actions require converged env.config.actions.`);
   }
-  const candidates = [];
-  const command_actions = /* @__PURE__ */ new Map();
-  for (const [action_key, action_entry] of Object.entries(actions)) {
-    const commands9 = action_entry?.commands;
-    if (typeof commands9 === "undefined") continue;
-    if (!is_object3(commands9)) {
-      throw new TypeError(
-        `Invalid commands export for action: ${action_key}`
-      );
+  const registry_key = `_registered_${source}_actions`;
+  const registered = plugin[registry_key] ?? /* @__PURE__ */ new Map();
+  const pending = /* @__PURE__ */ new Map();
+  for (const [action_key, entry] of Object.entries(actions)) {
+    const placements = entry?.[field];
+    if (placements === void 0) continue;
+    if (!is_object3(placements)) {
+      throw new TypeError(`Invalid ${field} export for action: ${action_key}`);
     }
-    for (const [command_id, command_spec] of Object.entries(commands9)) {
-      if (!command_id.trim() || !is_object3(command_spec)) {
-        throw new TypeError(`Invalid command spec: ${command_id}`);
-      }
-      if (typeof command_spec.register_when !== "function") {
-        throw new TypeError(
-          `Command register_when must be a function: ${command_id}`
-        );
-      }
-      const should_register = command_spec.register_when({
-        plugin,
-        env,
-        app: app2,
-        action_key,
-        command_id
-      });
-      assert_synchronous(
-        should_register,
-        `Command register_when must be synchronous: ${command_id}`
-      );
-      if (!should_register) continue;
-      const candidate = normalize_command({
-        action_key,
-        action_entry,
-        command_id,
-        command_spec
-      });
-      const duplicate_action_key = command_actions.get(command_id);
-      if (duplicate_action_key) {
+    for (const [id, spec] of Object.entries(placements)) {
+      if (!id.trim() || !is_object3(spec)) throw new TypeError(`Invalid ${noun} spec: ${id}`);
+      const identity = { plugin, action_key, [`${source}_id`]: id };
+      if (!is_applicable(spec, { ...identity, env, app: app2 }, label, id)) continue;
+      if (typeof entry.action !== "function") throw new TypeError(`Action is not callable: ${action_key}`);
+      validate_hooks(spec, source, id);
+      const descriptor = normalize(id, spec, entry.display_name || humanize2(action_key));
+      const previous = pending.get(id)?.action_key ?? registered.get(id);
+      if (previous !== void 0 && previous !== action_key) {
         throw new Error(
-          `Duplicate command '${command_id}' for actions '${duplicate_action_key}' and '${action_key}' in plugin '${plugin.manifest.id}'.`
+          `Duplicate ${noun} '${id}' for actions '${previous}' and '${action_key}' in plugin '${plugin.manifest.id}'.`
         );
       }
-      command_actions.set(command_id, action_key);
-      candidates.push(candidate);
+      if (registered.has(id)) continue;
+      const run = create_callback(identity, { field, source, label, id, matches: descriptor.matches });
+      pending.set(id, { action_key, descriptor, run });
     }
   }
-  plugin._registered_command_actions ||= /* @__PURE__ */ new Map();
-  const registered_commands = plugin._registered_command_actions;
-  for (const { action_key, command_id } of candidates) {
-    const registered_action_key = registered_commands.get(command_id);
-    if (registered_action_key && registered_action_key !== action_key) {
-      throw new Error(
-        `Command '${command_id}' is already registered by action '${registered_action_key}' in plugin '${plugin.manifest.id}'.`
-      );
-    }
-  }
-  for (const candidate of candidates) {
-    const {
-      action_key,
-      command_id,
-      command_spec,
-      context,
-      name,
-      hotkeys
-    } = candidate;
-    if (registered_commands.get(command_id) === action_key) continue;
-    const run_command = create_command_callback({
-      plugin,
-      action_key,
-      command_id,
-      command_spec
-    });
-    const command = {
-      id: command_id,
-      name,
-      ...hotkeys ? { hotkeys } : {}
-    };
-    if (context === "editor") {
-      Object.assign(command, {
-        editorCheckCallback(checking, editor, editor_ctx) {
-          return run_command({
-            checking,
-            editor,
-            editor_ctx
-          });
-        }
-      });
-    } else {
-      Object.assign(command, {
-        checkCallback(checking) {
-          return run_command({
-            checking,
-            editor: void 0,
-            editor_ctx: void 0
-          });
-        }
-      });
-    }
-    plugin.addCommand(command);
-    registered_commands.set(command_id, action_key);
+  plugin[registry_key] = registered;
+  for (const [id, { action_key, descriptor, run }] of pending) {
+    add(plugin, descriptor, run);
+    registered.set(id, action_key);
   }
 }
-function create_command_callback({
-  plugin,
-  action_key,
-  command_id,
-  command_spec
-}) {
-  const { env, app: app2 } = plugin;
-  const action_entry = env.config.actions[action_key];
-  return ({ checking, editor, editor_ctx }) => {
-    const command_ctx = {
-      plugin,
-      env,
-      app: app2,
-      action_key,
-      command_id,
-      checking: Boolean(checking),
-      editor,
-      editor_ctx
-    };
+function is_applicable(spec, ctx, label, id) {
+  if (typeof spec.register_when !== "function") {
+    throw new TypeError(`${label} register_when must be a function: ${id}`);
+  }
+  const applicable = spec.register_when(ctx);
+  assert_synchronous(applicable, `${label} register_when must be synchronous: ${id}`);
+  return applicable;
+}
+function create_callback(identity, { field, source, label, id, matches }) {
+  const { plugin, action_key } = identity;
+  let revision = plugin.env.config_revision;
+  let applicable = true;
+  const event_source = `${source}:${plugin.manifest.id}:${id}`;
+  const report_failure = (error) => console.error(`${label} action failed: ${id}`, error);
+  return function run(args, captured) {
+    if (plugin._loaded === false) return false;
     try {
-      const params = resolve_params2(command_spec, command_ctx);
-      const scope = command_spec.get_scope ? command_spec.get_scope({ ...command_ctx, params }) : resolve_action_scope(
-        env,
-        action_key,
-        action_entry,
-        params
-      );
-      assert_synchronous(
-        scope,
-        `Command get_scope must be synchronous: ${command_id}`
-      );
-      if (!is_action_scope_compatible(
-        env,
-        action_entry.action_scope,
-        scope
-      )) return false;
-      const available = command_spec.when ? command_spec.when({ ...command_ctx, params, scope }) : true;
-      assert_synchronous(
-        available,
-        `Command when must be synchronous: ${command_id}`
-      );
+      const { env, app: app2 } = plugin;
+      const active = app2?.plugins?.plugins?.[plugin.manifest.id];
+      if (active && active !== plugin) return false;
+      const entry = env?.config?.actions?.[action_key];
+      const placements = entry?.[field];
+      if (!is_object3(placements) || !Object.hasOwn(placements, id)) return false;
+      const spec = placements[id];
+      if (!is_object3(spec)) return false;
+      if (matches && !matches(spec)) return false;
+      if (revision !== env.config_revision) {
+        applicable = is_applicable(spec, { ...identity, env, app: app2 }, label, id);
+        revision = env.config_revision;
+      }
+      if (!applicable) return false;
+      validate_hooks(spec, source, id);
+      const ctx = { ...identity, env, app: app2, ...args };
+      const params = captured ?? (typeof spec.params === "function" ? spec.params(ctx) : spec.params ?? {});
+      assert_synchronous(params, `${label} params must be synchronous: ${id}`);
+      if (!is_object3(params)) throw new TypeError(`${label} params must be an object: ${id}`);
+      if (native_action_pending(plugin, entry, spec)) {
+        if (env.state !== "init" && env.state !== "loading") return false;
+        if (typeof plugin.ensure_loaded !== "function") return false;
+        if (args.checking) return true;
+        void run_after_load(plugin, () => run(args, params)).catch(report_failure);
+        return true;
+      }
+      const early = plugin.register_actions_onload && env.state && env.state !== "loaded";
+      const scope = early ? env : spec.get_scope ? spec.get_scope({ ...ctx, params }) : resolve_action_scope(env, action_key, entry, params);
+      assert_synchronous(scope, `${label} get_scope must be synchronous: ${id}`);
+      if (!is_action_scope_compatible(env, entry.action_scope, scope)) return false;
+      const available = spec.when ? spec.when({ ...ctx, params, scope }) : true;
+      assert_synchronous(available, `${label} when must be synchronous: ${id}`);
       if (!available) return false;
-      if (checking) return true;
+      if (args.checking) return true;
       try {
-        const action_result = run_action_entry(scope, action_key, params, {
-          event_source: `command:${plugin.manifest.id}:${command_id}`
-        });
-        if (action_result && typeof action_result.catch === "function") {
-          void action_result.catch((error) => {
-            console.error(`Command action failed: ${command_id}`, error);
-          });
-        }
+        const result = run_action_entry(scope, action_key, params, { event_source });
+        if (typeof result?.catch === "function") void result.catch(report_failure);
       } catch (error) {
-        console.error(`Command action failed: ${command_id}`, error);
+        report_failure(error);
       }
       return true;
     } catch (error) {
-      if (!checking) {
-        console.error(
-          `Command action unavailable: ${command_id}`,
-          error
-        );
-      }
+      if (!args.checking) console.error(`${label} action unavailable: ${id}`, error);
       return false;
     }
   };
 }
-function resolve_params2(command_spec, command_ctx) {
-  const params = typeof command_spec.params === "function" ? command_spec.params(command_ctx) : command_spec.params ?? {};
-  assert_synchronous(
-    params,
-    `Command params must be synchronous: ${command_ctx.command_id}`
-  );
-  if (!is_object3(params)) {
-    throw new TypeError(
-      `Command params must be an object: ${command_ctx.command_id}`
-    );
+function validate_hooks(spec, source, id) {
+  if (spec.before_load !== void 0 && typeof spec.before_load !== "boolean") {
+    throw new TypeError(`Invalid ${source} before_load: ${id}`);
   }
-  return params;
-}
-function normalize_command({
-  action_key,
-  action_entry,
-  command_id,
-  command_spec
-}) {
-  const context = command_spec.context ?? "app";
-  const name = command_spec.name || action_entry.display_name || humanize2(action_key);
-  if (context !== "app" && context !== "editor") {
-    throw new TypeError(`Invalid command context: ${command_id}`);
+  if (spec.params !== void 0 && typeof spec.params !== "function" && !is_object3(spec.params)) {
+    throw new TypeError(`Invalid ${source} params: ${id}`);
   }
-  if (typeof name !== "string" || !name.trim()) {
-    throw new TypeError(`Invalid command name: ${command_id}`);
+  if (spec.get_scope !== void 0 && typeof spec.get_scope !== "function") {
+    throw new TypeError(`Invalid ${source} get_scope: ${id}`);
   }
-  if (typeof action_entry.action !== "function") {
-    throw new TypeError(`Action is not callable: ${action_key}`);
+  if (spec.when !== void 0 && typeof spec.when !== "function") {
+    throw new TypeError(`Invalid ${source} when: ${id}`);
   }
-  if (typeof command_spec.params !== "undefined" && typeof command_spec.params !== "function" && !is_object3(command_spec.params)) {
-    throw new TypeError(`Invalid command params: ${command_id}`);
-  }
-  if (typeof command_spec.get_scope !== "undefined" && typeof command_spec.get_scope !== "function") {
-    throw new TypeError(`Invalid command get_scope: ${command_id}`);
-  }
-  if (typeof command_spec.when !== "undefined" && typeof command_spec.when !== "function") {
-    throw new TypeError(`Invalid command when: ${command_id}`);
-  }
-  if (typeof command_spec.hotkeys !== "undefined" && !Array.isArray(command_spec.hotkeys)) {
-    throw new TypeError(`Invalid command hotkeys: ${command_id}`);
-  }
-  return {
-    action_key,
-    command_id,
-    command_spec,
-    context,
-    name,
-    hotkeys: command_spec.hotkeys
-  };
 }
 function assert_synchronous(value, message) {
   if (value && typeof value.then === "function") {
+    void Promise.resolve(value).catch(() => {
+    });
     throw new TypeError(message);
   }
 }
-function humanize2(action_key = "") {
-  return String(action_key).split("_").filter(Boolean).map((part) => part.slice(0, 1).toUpperCase() + part.slice(1)).join(" ");
+function humanize2(key) {
+  return key.split("_").filter(Boolean).map((part) => part.slice(0, 1).toUpperCase() + part.slice(1)).join(" ");
 }
 function is_object3(value) {
   return value && typeof value === "object" && !Array.isArray(value);
 }
 
+// node_modules/obsidian-smart-env/src/utils/command_actions.js
+function register_command_actions(plugin) {
+  register_native_placements(plugin, commands4);
+}
+var commands4 = {
+  field: "commands",
+  source: "command",
+  normalize(id, spec, display_name17) {
+    const context = spec.context ?? "app";
+    const name = spec.name || display_name17;
+    if (context !== "app" && context !== "editor") {
+      throw new TypeError(`Invalid command context: ${id}`);
+    }
+    if (spec.icon !== void 0 && (typeof spec.icon !== "string" || !spec.icon.trim())) {
+      throw new TypeError(`Invalid command icon: ${id}`);
+    }
+    if (typeof name !== "string" || !name.trim()) {
+      throw new TypeError(`Invalid command name: ${id}`);
+    }
+    if (spec.hotkeys !== void 0 && !Array.isArray(spec.hotkeys)) {
+      throw new TypeError(`Invalid command hotkeys: ${id}`);
+    }
+    const matches = (current) => (current.context ?? "app") === context;
+    const command = { id, name };
+    if (spec.icon) command.icon = spec.icon;
+    if (spec.hotkeys) command.hotkeys = spec.hotkeys;
+    return { command, context, matches };
+  },
+  add(plugin, { command, context }, run) {
+    const check = (checking, editor, editor_ctx) => run({
+      checking: Boolean(checking),
+      editor,
+      editor_ctx
+    });
+    if (context === "editor") command.editorCheckCallback = check;
+    else command.checkCallback = (checking) => check(checking);
+    plugin.addCommand(command);
+  }
+};
+
 // node_modules/obsidian-smart-env/src/utils/ribbon_actions.js
 function register_ribbon_actions(plugin) {
-  const { env, app: app2 } = plugin;
-  const actions = env?.config?.actions;
-  if (!is_object4(actions)) {
-    throw new Error(
-      "Ribbon actions require converged env.config.actions."
-    );
-  }
-  const candidates = [];
-  const ribbon_actions = /* @__PURE__ */ new Map();
-  for (const [action_key, action_entry] of Object.entries(actions)) {
-    const ribbon_icons4 = action_entry?.ribbon_icons;
-    if (typeof ribbon_icons4 === "undefined") continue;
-    if (!is_object4(ribbon_icons4)) {
-      throw new TypeError(
-        `Invalid ribbon_icons export for action: ${action_key}`
-      );
+  plugin._ribbon_action_elements ||= /* @__PURE__ */ new Map();
+  register_native_placements(plugin, ribbons);
+}
+var ribbons = {
+  field: "ribbon_icons",
+  source: "ribbon",
+  noun: "ribbon icon",
+  normalize(id, spec, display_name17) {
+    const { icon_name } = spec;
+    const description3 = spec.description || display_name17;
+    if (typeof icon_name !== "string" || !icon_name.trim()) {
+      throw new TypeError(`Invalid ribbon icon name: ${id}`);
     }
-    for (const [ribbon_id, ribbon_spec] of Object.entries(ribbon_icons4)) {
-      if (!ribbon_id.trim() || !is_object4(ribbon_spec)) {
-        throw new TypeError(`Invalid ribbon icon spec: ${ribbon_id}`);
-      }
-      if (typeof ribbon_spec.register_when !== "function") {
-        throw new TypeError(
-          `Ribbon register_when must be a function: ${ribbon_id}`
-        );
-      }
-      const should_register = ribbon_spec.register_when({
-        plugin,
-        env,
-        app: app2,
-        action_key,
-        ribbon_id
-      });
-      assert_synchronous2(
-        should_register,
-        `Ribbon register_when must be synchronous: ${ribbon_id}`
-      );
-      if (!should_register) continue;
-      const candidate = normalize_ribbon({
-        action_key,
-        action_entry,
-        ribbon_id,
-        ribbon_spec
-      });
-      const duplicate_action_key = ribbon_actions.get(ribbon_id);
-      if (duplicate_action_key) {
-        throw new Error(
-          `Duplicate ribbon icon '${ribbon_id}' for actions '${duplicate_action_key}' and '${action_key}' in plugin '${plugin.manifest.id}'.`
-        );
-      }
-      ribbon_actions.set(ribbon_id, action_key);
-      candidates.push(candidate);
+    if (typeof description3 !== "string" || !description3.trim()) {
+      throw new TypeError(`Invalid ribbon description: ${id}`);
     }
+    return { id, icon_name, description: description3 };
+  },
+  add(plugin, { id, icon_name, description: description3 }, run) {
+    const callback = (click_event) => run({ click_event });
+    const element = plugin.addRibbonIcon(icon_name, description3, callback);
+    plugin._ribbon_action_elements.set(id, element);
   }
-  plugin._registered_ribbon_actions ||= /* @__PURE__ */ new Map();
-  const registered_ribbons = plugin._registered_ribbon_actions;
-  for (const { action_key, ribbon_id } of candidates) {
-    const registered_action_key = registered_ribbons.get(ribbon_id);
-    if (registered_action_key && registered_action_key !== action_key) {
-      throw new Error(
-        `Ribbon icon '${ribbon_id}' is already registered by action '${registered_action_key}' in plugin '${plugin.manifest.id}'.`
-      );
-    }
-  }
-  for (const candidate of candidates) {
-    const {
-      action_key,
-      ribbon_id,
-      ribbon_spec,
-      icon_name,
-      description
-    } = candidate;
-    if (registered_ribbons.get(ribbon_id) === action_key) continue;
-    const callback = create_ribbon_callback({
-      plugin,
-      action_key,
-      ribbon_id,
-      ribbon_spec
-    });
-    plugin.addRibbonIcon(
-      icon_name,
-      description,
-      callback
-    );
-    registered_ribbons.set(ribbon_id, action_key);
-  }
-}
-function create_ribbon_callback({
-  plugin,
-  action_key,
-  ribbon_id,
-  ribbon_spec
-}) {
-  const { env, app: app2 } = plugin;
-  const action_entry = env.config.actions[action_key];
-  return (click_event) => {
-    const ribbon_ctx = {
-      plugin,
-      env,
-      app: app2,
-      action_key,
-      ribbon_id,
-      click_event
-    };
-    try {
-      const params = resolve_params3(ribbon_spec, ribbon_ctx);
-      const scope = ribbon_spec.get_scope ? ribbon_spec.get_scope({ ...ribbon_ctx, params }) : resolve_action_scope(
-        env,
-        action_key,
-        action_entry,
-        params
-      );
-      assert_synchronous2(
-        scope,
-        `Ribbon get_scope must be synchronous: ${ribbon_id}`
-      );
-      if (!is_action_scope_compatible(
-        env,
-        action_entry.action_scope,
-        scope
-      )) return false;
-      const available = ribbon_spec.when ? ribbon_spec.when({ ...ribbon_ctx, params, scope }) : true;
-      assert_synchronous2(
-        available,
-        `Ribbon when must be synchronous: ${ribbon_id}`
-      );
-      if (!available) return false;
-      try {
-        const action_result = run_action_entry(scope, action_key, params, {
-          event_source: `ribbon:${plugin.manifest.id}:${ribbon_id}`
-        });
-        if (action_result && typeof action_result.catch === "function") {
-          void action_result.catch((error) => {
-            console.error(`Ribbon action failed: ${ribbon_id}`, error);
-          });
-        }
-      } catch (error) {
-        console.error(`Ribbon action failed: ${ribbon_id}`, error);
-      }
-      return true;
-    } catch (error) {
-      console.error(
-        `Ribbon action unavailable: ${ribbon_id}`,
-        error
-      );
-      return false;
-    }
-  };
-}
-function resolve_params3(ribbon_spec, ribbon_ctx) {
-  const params = typeof ribbon_spec.params === "function" ? ribbon_spec.params(ribbon_ctx) : ribbon_spec.params ?? {};
-  assert_synchronous2(
-    params,
-    `Ribbon params must be synchronous: ${ribbon_ctx.ribbon_id}`
-  );
-  if (!is_object4(params)) {
-    throw new TypeError(
-      `Ribbon params must be an object: ${ribbon_ctx.ribbon_id}`
-    );
-  }
-  return params;
-}
-function normalize_ribbon({
-  action_key,
-  action_entry,
-  ribbon_id,
-  ribbon_spec
-}) {
-  const { icon_name } = ribbon_spec;
-  const description = ribbon_spec.description || action_entry.display_name || humanize3(action_key);
-  if (typeof icon_name !== "string" || !icon_name.trim()) {
-    throw new TypeError(`Invalid ribbon icon name: ${ribbon_id}`);
-  }
-  if (typeof description !== "string" || !description.trim()) {
-    throw new TypeError(`Invalid ribbon description: ${ribbon_id}`);
-  }
-  if (typeof action_entry.action !== "function") {
-    throw new TypeError(`Action is not callable: ${action_key}`);
-  }
-  if (typeof ribbon_spec.params !== "undefined" && typeof ribbon_spec.params !== "function" && !is_object4(ribbon_spec.params)) {
-    throw new TypeError(`Invalid ribbon params: ${ribbon_id}`);
-  }
-  if (typeof ribbon_spec.get_scope !== "undefined" && typeof ribbon_spec.get_scope !== "function") {
-    throw new TypeError(`Invalid ribbon get_scope: ${ribbon_id}`);
-  }
-  if (typeof ribbon_spec.when !== "undefined" && typeof ribbon_spec.when !== "function") {
-    throw new TypeError(`Invalid ribbon when: ${ribbon_id}`);
-  }
-  return {
-    action_key,
-    ribbon_id,
-    ribbon_spec,
-    icon_name,
-    description
-  };
-}
-function assert_synchronous2(value, message) {
-  if (value && typeof value.then === "function") {
-    throw new TypeError(message);
-  }
-}
-function humanize3(action_key = "") {
-  return String(action_key).split("_").filter(Boolean).map((part) => part.slice(0, 1).toUpperCase() + part.slice(1)).join(" ");
-}
-function is_object4(value) {
-  return value && typeof value === "object" && !Array.isArray(value);
-}
+};
 
 // node_modules/obsidian-smart-env/smart_plugin.js
-var SmartPlugin = class extends import_obsidian52.Plugin {
+var SmartPlugin = class extends import_obsidian54.Plugin {
   SmartEnv = SmartEnv2;
+  // Older hosts still read this flag to decide whether to defer loading.
+  register_actions_onload = true;
   /** @type {TEnv} Set by `SmartEnv.create_env_getter`. */
   env;
+  // A deferred or replaced instance can share the active plugin's manifest ID.
+  get is_registered() {
+    return Object.values(this.env?.smart_env_configs ?? {}).some((record) => record?.main === this);
+  }
+  initialize_on_layout_ready() {
+    if (!this.is_registered) return;
+    for (const { main } of Object.values(this.env.smart_env_configs)) {
+      if (!main?.register_actions_onload) continue;
+      main.register_command_actions();
+      main.register_ribbon_actions();
+    }
+    this.app.workspace.onLayoutReady(() => {
+      if (!this.is_registered) return;
+      this.initialize().catch((error) => {
+        if (this.is_registered) console.error(`Failed to initialize ${this.manifest.id}:`, error);
+      });
+    });
+  }
+  // Wait for admission to finish before starting a load from a native control.
+  async ensure_loaded() {
+    const { workspace } = this.app;
+    if (workspace.layoutReady === false) {
+      await new Promise((resolve) => workspace.onLayoutReady(resolve));
+    }
+    if (!this.is_registered) return;
+    const env = this.env;
+    await env.load();
+    if (this.is_registered && env === this.env && env.state === "loaded") return env;
+  }
   /**
    * override in subclass to provide commands.
    * use property key to override commands in further subclasses.
@@ -33476,9 +35673,9 @@ var SmartPlugin = class extends import_obsidian52.Plugin {
    * @param {string} version
    * @returns {Promise<void>}
    */
-  async set_last_known_version(version4) {
+  async set_last_known_version(version9) {
     const data = await this.loadData() || {};
-    data.last_version = version4;
+    data.last_version = version9;
     await this.saveData(data);
   }
   /**
@@ -33490,6 +35687,7 @@ var SmartPlugin = class extends import_obsidian52.Plugin {
     return await this.get_last_known_version() !== current_version;
   }
   async check_for_updates() {
+    if (this.env?.plugin_states?.[this.manifest.id] === "deferred") return;
     if (this.ReleaseNotesView && await this.is_new_plugin_version(this.manifest.version)) {
       console.log("opening release notes modal");
       try {
@@ -33506,7 +35704,7 @@ var SmartPlugin = class extends import_obsidian52.Plugin {
    */
   get notices() {
     if (this.env?.notices) return this.env.notices;
-    if (!this._notices) this._notices = new SmartNotices(this.env, import_obsidian52.Notice);
+    if (!this._notices) this._notices = new SmartNotices(this.env, import_obsidian54.Notice);
     return this._notices;
   }
 };
@@ -33587,8 +35785,8 @@ function read_smart_drag_data(data_transfer) {
       item?.collection_key,
       item?.item_key
     );
-  }).filter(Boolean);
-  if (!items.length) return null;
+  });
+  if (!items.length || items.some((item) => !item)) return null;
   return {
     schema: SMART_DRAG_SCHEMA,
     version: SMART_DRAG_VERSION,
@@ -33676,11 +35874,24 @@ var ignored_meta_keys2 = /* @__PURE__ */ new Set(["length", "name", "prototype"]
 function create_actions_proxy2(ctx, actions_source) {
   const actions_sources = Array.isArray(actions_source) && actions_source.length ? actions_source : [actions_source || empty_actions2];
   const target = /* @__PURE__ */ Object.create(null);
-  proxy_state2.set(target, {
-    ctx,
-    registry: get_actions_registry2(actions_sources)
-  });
-  return new Proxy(target, actions_proxy_handler2);
+  const proxy = new Proxy(target, actions_proxy_handler2);
+  const state = { ctx, registry: get_actions_registry2(actions_sources) };
+  proxy_state2.set(target, state);
+  proxy_state2.set(proxy, state);
+  return proxy;
+}
+function get_scoped_actions2(ctx, refresh = false) {
+  const env = ctx.env;
+  if (!refresh && ctx._actions && ctx._actions_revision === env.config_revision) return ctx._actions;
+  const previous = ctx._actions;
+  const actions = create_actions_proxy2(ctx, ctx.action_sources);
+  const prior = proxy_state2.get(previous);
+  if (prior?.overrides && prior.ctx === ctx) {
+    for (const key of prior.overrides) actions[key] = previous[key];
+  }
+  ctx._actions = actions;
+  ctx._actions_revision = env.config_revision;
+  return actions;
 }
 var actions_proxy_handler2 = {
   get(target, prop) {
@@ -33719,14 +35930,15 @@ var actions_proxy_handler2 = {
   },
   defineProperty(target, prop, descriptor) {
     if (!("value" in descriptor)) return false;
-    target[prop] = descriptor.value;
-    return true;
+    return this.set(target, prop, descriptor.value);
   },
   set(target, prop, value) {
+    (proxy_state2.get(target).overrides ??= /* @__PURE__ */ new Set()).add(prop);
     target[prop] = value;
     return true;
   },
   deleteProperty(target, prop) {
+    proxy_state2.get(target).overrides?.delete(prop);
     if (has_own2(target, prop)) delete target[prop];
     return true;
   }
@@ -34150,15 +36362,18 @@ var CollectionItem2 = class _CollectionItem {
    * @returns {Object}
    */
   get actions() {
-    if (!this._actions) {
-      this._actions = create_actions_proxy2(this, [
-        this.env.config.actions,
-        // main actions scope for actions/ exports
-        this.env.opts.items?.[this.item_type_key]?.actions
-        // DEPRECATED OR KEEP?
-      ]);
-    }
-    return this._actions;
+    return get_scoped_actions2(this);
+  }
+  /** @this {CollectionItemThis} */
+  get action_sources() {
+    const env = this.env;
+    const config = env.config;
+    const key = this.item_type_key;
+    return [
+      config.actions,
+      // main actions scope for actions/ exports
+      env.opts?.items?.[key]?.actions ?? config.items?.[key]?.actions
+    ];
   }
   /**
    * Derives the collection key from the class name.
@@ -34282,8 +36497,13 @@ var CollectionItem2 = class _CollectionItem {
    * @returns {Object}
    */
   get settings() {
-    if (!this.env.settings[this.collection_key]) this.env.settings[this.collection_key] = {};
-    return this.env.settings[this.collection_key];
+    const { settings, smart_settings } = this.env;
+    const key = this.collection_key;
+    if (!settings[key]) {
+      if (smart_settings?.apply_defaults) smart_settings.apply_defaults({}, key);
+      else settings[key] = {};
+    }
+    return settings[key];
   }
   /**
    * @this {CollectionItemThis}
@@ -34325,6 +36545,70 @@ var CollectionItem2 = class _CollectionItem {
   }
 };
 
+// node_modules/smart-utils/compare_versions.js
+function compare_versions2(new_value, cur_value) {
+  const a = normalize_version_value2(new_value);
+  const b = normalize_version_value2(cur_value);
+  const len = Math.max(a.parts.length, b.parts.length);
+  for (let i = 0; i < len; i++) {
+    const av = a.parts[i] !== void 0 ? a.parts[i] : 0;
+    const bv = b.parts[i] !== void 0 ? b.parts[i] : 0;
+    if (av > bv) return 1;
+    if (av < bv) return -1;
+  }
+  if (a.type === b.type) {
+    return a.type === "number" ? new_value > cur_value ? 1 : new_value < cur_value ? -1 : 0 : 0;
+  }
+  if (a.type === "semver" && b.type !== "semver") return 1;
+  if (b.type === "semver" && a.type !== "semver") return -1;
+  if (a.type === "number" && b.type === "none") {
+    return a.parts[0] === 0 ? 0 : 1;
+  }
+  if (b.type === "number" && a.type === "none") {
+    return b.parts[0] === 0 ? 0 : -1;
+  }
+  return 0;
+}
+function normalize_version_value2(value) {
+  if (value === null || value === void 0) {
+    return { type: "none", parts: [0, 0, 0] };
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      return { type: "none", parts: [0, 0, 0] };
+    }
+    if (value < 0) return { type: "number", parts: [value, 0, 0] };
+    const [coefficient, exponent = "0"] = String(value).split("e");
+    const [whole, fraction = ""] = coefficient.split(".");
+    const digits = whole + fraction;
+    const point = whole.length + Number(exponent);
+    const trailing = point <= 0 ? "0".repeat(-point) + digits : digits.slice(point);
+    const minor = trailing ? Number(`${trailing[0]}.${trailing.slice(1)}`) : 0;
+    return { type: "number", parts: [Math.floor(value), minor, 0] };
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return { type: "none", parts: [0, 0, 0] };
+    }
+    const raw_parts = trimmed.split(".");
+    const parts = raw_parts.map((part) => {
+      const match = part.match(/^\d+/);
+      if (!match) return 0;
+      const num = Number.parseInt(match[0], 10);
+      return Number.isNaN(num) ? 0 : num;
+    });
+    while (parts.length < 3) {
+      parts.push(0);
+    }
+    return {
+      type: "semver",
+      parts
+    };
+  }
+  return { type: "none", parts: [0, 0, 0] };
+}
+
 // node_modules/smart-collections/collection.js
 var AsyncFunction2 = Object.getPrototypeOf(async function() {
 }).constructor;
@@ -34345,6 +36629,7 @@ var Collection2 = class {
     if (opts.collection_key) this.collection_key = opts.collection_key;
     this.env[this.collection_key] = this;
     this.config = this.env.config;
+    this._inherited_actions = this.config?.collections?.[this.collection_key]?.actions;
     this.items = {};
     this.loaded = null;
     this._loading = false;
@@ -34611,9 +36896,9 @@ var Collection2 = class {
       this.opts.item_type
       // Is this necessary? (2026-04-11 needs review - ideally should be able to rely on env.config for this)
     ].filter(Boolean).sort((a, b) => {
-      const a_version = a?.class?.version || a.version || 0;
-      const b_version = b?.class?.version || b.version || 0;
-      return b_version - a_version;
+      const a_version = a.version !== void 0 ? a.version : a?.class?.version;
+      const b_version = b.version !== void 0 ? b.version : b?.class?.version;
+      return compare_versions2(b_version, a_version);
     });
     if (available.length === 0) {
       throw new Error(`No item_type found for collection '${this.collection_key}' with item_name '${this.item_name}' or class_name '${this.item_class_name}'`);
@@ -34727,23 +37012,13 @@ var Collection2 = class {
    * @returns {Object}
    */
   get settings() {
-    if (!this.env.settings[this.collection_key]) {
-      this.env.settings[this.collection_key] = this.default_settings;
+    const { settings, smart_settings } = this.env;
+    const key = this.collection_key;
+    if (!settings[key]) {
+      if (smart_settings?.apply_defaults) smart_settings.apply_defaults(this.default_settings, key);
+      else settings[key] = this.default_settings;
     }
-    return this.env.settings[this.collection_key];
-  }
-  /**
-   * Current secrets for the collection.
-   * Initializes with empty object if none exist.
-   * @this {CollectionThis}
-   * @returns {Object|undefined}
-   */
-  get secrets() {
-    if (!this.env.smart_secrets) return;
-    if (!this.env.smart_secrets.secrets[this.collection_key]) {
-      this.env.smart_secrets.secrets[this.collection_key] = {};
-    }
-    return this.env.smart_secrets.secrets[this.collection_key];
+    return settings[key];
   }
   /**
    * Unloads collection data from memory.
@@ -34812,25 +37087,31 @@ var Collection2 = class {
    * @returns {Object} Bound action functions keyed by name.
    */
   get actions() {
-    if (!this.constructor.key) this.constructor.key = this.collection_key;
-    if (!this._actions) {
-      this._actions = create_actions_proxy2(this, [
-        this.env?.config?.actions,
-        this.env?.config?.collections?.[this.collection_key]?.actions,
-        this.env?.opts?.collections?.[this.collection_key]?.actions,
-        this.opts?.actions
-      ]);
-    }
-    return this._actions;
+    return get_scoped_actions2(this);
   }
   /**
-   * Clears cached actions proxy and rebuilds on next access.
+   * Ordered from environment defaults to explicit collection options.
+   * @this {CollectionThis}
+   */
+  get action_sources() {
+    if (!this.constructor.key) this.constructor.key = this.collection_key;
+    const env = this.env;
+    const config = env.config;
+    const key = this.collection_key;
+    const sources = [config?.actions, config?.collections?.[key]?.actions];
+    const opts = env.opts;
+    if (opts !== config) sources.push(opts?.collections?.[key]?.actions);
+    const local_actions = this.opts?.actions;
+    if (local_actions && local_actions !== this._inherited_actions) sources.push(local_actions);
+    return sources;
+  }
+  /**
+   * Rebind the latest sources while preserving explicit overrides.
    * @this {CollectionThis}
    * @returns {Object} Rebuilt proxy with latest source snapshot.
    */
   refresh_actions() {
-    this._actions = null;
-    return this.actions;
+    return get_scoped_actions2(this, true);
   }
   // debounce running process save queue
   /**
@@ -34874,35 +37155,6 @@ function parse_frontmatter_filter_lines(value = "") {
   }).filter((entry) => entry.key.length);
 }
 
-// node_modules/smart-utils/results_acc.js
-function results_acc2(_acc, result, ct = 10) {
-  if (_acc.results.size < ct) {
-    _acc.results.add(result);
-    if (_acc.results.size === ct && _acc.min === Number.POSITIVE_INFINITY) {
-      let { minScore, minObj } = find_min2(_acc.results);
-      _acc.min = minScore;
-      _acc.minResult = minObj;
-    }
-  } else if (result.score > _acc.min) {
-    _acc.results.add(result);
-    _acc.results.delete(_acc.minResult);
-    let { minScore, minObj } = find_min2(_acc.results);
-    _acc.min = minScore;
-    _acc.minResult = minObj;
-  }
-}
-function find_min2(results) {
-  let minScore = Number.POSITIVE_INFINITY;
-  let minObj = null;
-  for (const obj of results) {
-    if (obj.score < minScore) {
-      minScore = obj.score;
-      minObj = obj;
-    }
-  }
-  return { minScore, minObj };
-}
-
 // node_modules/smart-utils/sort_by_score.js
 function sort_by_score2(a, b) {
   const epsilon = 1e-9;
@@ -34914,452 +37166,8 @@ function sort_by_score_descending2(a, b) {
   return sort_by_score2(a, b);
 }
 
-// src/utils/merge_pinned_results.js
-function merge_pinned_results(base_results, params) {
-  if (!params.pinned?.length) return base_results;
-  const pinned_keys = new Set(params.pinned_keys || params.pinned.map((item) => item.key));
-  const pinned_results = params.pinned.map((item) => ({
-    item,
-    ...item.score?.(params) || {}
-  }));
-  const filtered_results = base_results.filter((result) => {
-    const key = result?.item?.key;
-    return key ? !pinned_keys.has(key) : true;
-  });
-  return [...pinned_results, ...filtered_results];
-}
-
-// migrations/migrate_hidden_connections.js
-var BLOCK_KEY_MARKER = "#";
-var COLLECTION_SEPARATOR = ":";
-var SOURCE_COLLECTION = "smart_sources";
-var BLOCK_COLLECTION = "smart_blocks";
-function is_plain_object8(value) {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-function select_hidden_entries(hidden_connections) {
-  if (!is_plain_object8(hidden_connections)) return [];
-  return Object.entries(hidden_connections).filter(([, timestamp]) => timestamp !== void 0 && timestamp !== null);
-}
-function get_collection_prefix(key) {
-  return key.includes(BLOCK_KEY_MARKER) ? BLOCK_COLLECTION : SOURCE_COLLECTION;
-}
-function ensure_prefixed_key(key) {
-  if (typeof key !== "string") return key;
-  if (key.includes(COLLECTION_SEPARATOR)) return key;
-  return `${get_collection_prefix(key)}${COLLECTION_SEPARATOR}${key}`;
-}
-function migrate_hidden_connections(source) {
-  const hidden_entries = select_hidden_entries(source?.data?.hidden_connections);
-  if (!hidden_entries.length) return false;
-  if (!is_plain_object8(source.data.connections)) {
-    source.data.connections = {};
-  }
-  let migrated = false;
-  hidden_entries.forEach(([key, timestamp]) => {
-    const prefixed_key = ensure_prefixed_key(key);
-    if (typeof prefixed_key !== "string") return;
-    const connection_state = source.data.connections[prefixed_key] || {};
-    if (connection_state.hidden === void 0 || connection_state.hidden === null) {
-      connection_state.hidden = timestamp;
-      migrated = true;
-    }
-    source.data.connections[prefixed_key] = connection_state;
-  });
-  if (migrated) {
-    delete source.data.hidden_connections;
-  }
-  return migrated || hidden_entries.length > 0;
-}
-
-// src/items/connections_list.js
-var ConnectionsList = class extends CollectionItem2 {
-  static key = "connections_list";
-  static get defaults() {
-    return { data: {} };
-  }
-  get_key() {
-    return `${this.data.collection_key}:${this.data.item_key}`;
-  }
-  async pre_process(params) {
-    migrate_hidden_connections(this.item);
-    if (typeof this.actions.connections_list_pre_process === "function") {
-      await this.actions.connections_list_pre_process(params);
-    }
-    if (typeof this.env.config?.actions?.[params.score_algo_key]?.pre_process === "function") {
-      await this.env.config.actions[params.score_algo_key].pre_process.call(this.item, params);
-    }
-  }
-  /**
-   * Produce ranked connections for the current source item.
-   * @param {object} params
-   * @note cannot call with different params until promise resolves
-   * @returns {Promise<Array>}
-   */
-  async get_results(params = {}) {
-    if (this._results_promise) return this._results_promise;
-    const p = this._get_results(params);
-    this._results_promise = p;
-    this._results_promise.finally(() => {
-      if (this._results_promise === p) {
-        this._results_promise = null;
-      }
-    });
-    return this._results_promise;
-  }
-  async _get_results(params = {}) {
-    await this.pre_process(params);
-    const start_ms = Date.now();
-    let results = this.filter_and_score(params);
-    const end_ms = Date.now();
-    results = await this.post_process(results, params);
-    results = merge_pinned_results(results, params);
-    results = results.map((r) => Object.assign(r, { connections_list: this }));
-    this.results = results;
-    this.emit_event("connections:get_results", {
-      elapsed_ms: end_ms - start_ms
-    });
-    return results;
-  }
-  filter_and_score(params = {}) {
-    const collection = this.env[params.results_collection_key];
-    const score_errors = [];
-    const { results: raw_results } = Object.values(collection.items).reduce((acc, target) => {
-      const scored = target.filter_and_score(params);
-      if (!Number.isFinite(scored?.score)) {
-        if (scored?.error) score_errors.push(scored.error);
-        return acc;
-      }
-      results_acc2(acc, scored, params.limit);
-      return acc;
-    }, {
-      min: Number.POSITIVE_INFINITY,
-      minResult: null,
-      results: /* @__PURE__ */ new Set()
-    });
-    const results = Array.from(raw_results).sort(sort_by_score_descending2);
-    if (!results.length) return results;
-    if (!results.some((r) => r.score > 0)) return results;
-    while (!results.some((r) => r.score > 0.5)) {
-      results.forEach((r) => r.score *= 2);
-    }
-    return results;
-  }
-  async post_process(results, params = {}) {
-    if (!results?.length) {
-      console.warn("No results to post-process, received:", results);
-      return [];
-    }
-    const action_key = this.settings.connections_post_process;
-    const post_process_action = this.actions[action_key];
-    let processed_results = results;
-    if (typeof post_process_action === "function") {
-      const response = await post_process_action(results, params);
-      if (Array.isArray(response)) {
-        processed_results = response.filter(Boolean);
-        if (!processed_results.length) processed_results = results;
-      } else if (response !== void 0 && response !== null) {
-        console.warn(`connections post_process '${action_key}' returned non-array`, response);
-      }
-    } else if (action_key && action_key !== "none") {
-      console.warn(`Post-process action "${action_key}" not found, falling back to base results.`);
-    }
-    return processed_results;
-  }
-  get item() {
-    return this.env[this.data.collection_key]?.items[this.data.item_key];
-  }
-  get connections_list_component_key() {
-    const stored_key = this.data.connections_list_component_key || this.settings?.connections_list_component_key;
-    if (this.env.config.components[stored_key]) return stored_key;
-    return "connections_list_v4";
-  }
-};
-
-// migrations/migrate_connections_lists_settings.js
-var MIGRATED_SETTING_KEYS = [
-  "inline_connections",
-  "inline_connections_score_threshold",
-  "footer_connections"
-];
-function migrate_connections_lists_settings(env) {
-  const settings = env?.settings;
-  if (!settings) return false;
-  const legacy = settings.connections_pro;
-  if (!legacy) return false;
-  const target = settings.connections_lists ||= {};
-  let migrated = false;
-  for (const key of MIGRATED_SETTING_KEYS) {
-    if (!(key in legacy)) continue;
-    if (!(key in target)) {
-      target[key] = legacy[key];
-      migrated = true;
-    }
-    delete legacy[key];
-  }
-  if ("rank_model" in legacy) {
-    if (!target.actions) target.actions = {};
-    if (!("rank_connections" in target.actions)) {
-      target.actions.rank_connections = legacy.rank_model;
-      migrated = true;
-    }
-    delete legacy.rank_model;
-  }
-  return migrated;
-}
-
-// src/utils/insert_settings_after.js
-function insert_settings_after(anchor_key, config, merge_object) {
-  const config_entries = Object.entries({ ...config });
-  const anchor_i = config_entries.findIndex(([key]) => key === anchor_key);
-  if (anchor_i !== -1) {
-    if (merge_object && Object.keys(merge_object).length > 0) {
-      const entries = Object.entries(merge_object);
-      config_entries.splice(anchor_i + 1, 0, ...entries);
-    }
-  }
-  return Object.fromEntries(config_entries);
-}
-
-// src/collections/connections_lists.js
-var ConnectionsLists = class extends Collection2 {
-  static version = 1;
-  process_load_queue() {
-  }
-  // no persisting data (for now)
-  constructor(env, opts = {}) {
-    migrate_connections_lists_settings(env);
-    super(env, opts);
-  }
-  static get default_settings() {
-    return {
-      results_collection_key: "smart_sources",
-      score_algo_key: "similarity",
-      connections_post_process: "none",
-      results_limit: 20,
-      connections_view_location: "right",
-      exclude_frontmatter_blocks: true,
-      connections_list_component_key: "connections_list_v4",
-      footer_connections_list_component_key: "connections_list_v3",
-      connections_list_item_component_key: "connections_list_item_v3",
-      frontmatter_filter_include: "",
-      frontmatter_filter_exclude: "",
-      components: {
-        connections_list_v4: {},
-        connections_list_item_v3: {
-          render_markdown: true,
-          show_full_path: false
-        }
-      }
-    };
-  }
-  get settings_config() {
-    return settings_config10(this);
-  }
-  new_item(item) {
-    const connections_list = new this.item_type(this.env, {
-      collection_key: item.collection_key,
-      item_key: item.key
-    });
-    this.set(connections_list);
-    Object.defineProperty(item, "connections", {
-      get: () => connections_list,
-      configurable: true
-    });
-    return connections_list;
-  }
-  get_connections_list_component_options() {
-    return Object.entries(this.env.config.components || {}).filter(([key]) => key.startsWith("connections_list_") && !key.startsWith("connections_list_item_")).map(([value, component]) => ({ value, name: component.display_name || value, description: component.display_description }));
-  }
-  get_connections_list_item_options() {
-    return Object.entries(this.env.config.components || {}).filter(([key, fn]) => key.startsWith("connections_list_item_")).map(([value, fn]) => ({ value, name: fn.display_name || value, description: fn.display_description }));
-  }
-  get score_algo_key() {
-    const stored_key = this.settings?.score_algo_key;
-    if (this.env.config?.actions?.[stored_key]) return stored_key;
-    return "similarity";
-  }
-  get results_collection_key() {
-    const stored_key = this.settings?.results_collection_key;
-    if (this.env[stored_key]) return stored_key;
-    return "smart_sources";
-  }
-  get frontmatter_inclusions() {
-    return parse_frontmatter_filter_lines(this.settings.frontmatter_filter_include);
-  }
-  get frontmatter_exclusions() {
-    return parse_frontmatter_filter_lines(this.settings.frontmatter_filter_exclude);
-  }
-  get connections_list_component_settings_config() {
-    const component_key = this.settings.connections_list_component_key;
-    if (!component_key || component_key === "none") return null;
-    const component_module = this.env.config.components?.[component_key];
-    const config = typeof component_module?.settings_config === "function" ? component_module.settings_config(this) : component_module?.settings_config;
-    if (!config) return null;
-    return Object.fromEntries(
-      Object.entries(config).map(([k, v]) => {
-        return [`components.${component_key}.${k}`, v];
-      })
-    );
-  }
-};
-function settings_config10(scope) {
-  let config = {
-    "results_collection_key": {
-      name: "Connection results type",
-      type: "dropdown",
-      description: "Choose whether results should be sources or blocks.",
-      option_1: "smart_sources|Sources",
-      // DEPRECATED
-      option_2: "smart_blocks|Blocks",
-      // DEPRECATED
-      options_callback: () => {
-        const options = [
-          { value: "smart_sources", name: "Sources" }
-        ];
-        if (scope.env.smart_blocks) {
-          options.push({ value: "smart_blocks", name: "Blocks" });
-        }
-        return options;
-      }
-    },
-    "results_limit": {
-      name: "Results limit",
-      type: "number",
-      description: "Adjust the number of connections displayed in the connections view (default 20)."
-    },
-    "connections_view_location": {
-      group: "Display",
-      name: "Connections sidebar location",
-      type: "dropdown",
-      description: "Choose which sidebar opens when showing the Connections view.",
-      option_1: "right|Right sidebar",
-      // DEPRECATED
-      option_2: "left|Left sidebar",
-      // DEPRECATED
-      options_callback: () => {
-        return [
-          { value: "right", name: "Right sidebar" },
-          { value: "left", name: "Left sidebar" }
-        ];
-      }
-    },
-    "connections_list_component_key": {
-      group: "Display",
-      name: "Connections List Component",
-      type: "dropdown",
-      description: "Select the component used to render the connections list.",
-      options_callback: (scope2) => {
-        return scope2.get_connections_list_component_options();
-      }
-    },
-    "inline_connections": {
-      group: "Inline connections",
-      name: "Show inline connections",
-      type: "toggle",
-      scope_class: "pro-setting",
-      description: "Shows connections for each block within the note. Hover connections icon to see list of connections."
-    },
-    "footer_connections": {
-      group: "Footer connections",
-      name: "Show footer connections",
-      type: "toggle",
-      description: "Show connections at the bottom of each note."
-    },
-    "footer_connections_list_component_key": {
-      group: "Footer connections",
-      name: "Footer connections list component",
-      type: "dropdown",
-      description: "Select the component used to render the connections list in note footers.",
-      options_callback: (scope2) => scope2.get_connections_list_component_options()
-    },
-    filters_helper: {
-      group: "Connections filters",
-      type: "html",
-      value: [
-        '<p class="setting-item-description"><strong>Filter tips:</strong> Use comma-separated folder or file path fragments such as <code>Projects/Clients</code>. Values are trimmed automatically and compared using case-sensitive substring matches.</p>',
-        '<p class="setting-item-description"><strong>Result vs ingestion:</strong> Connections filters only hide results after Smart Environment builds its dataset. To stop notes from being indexed, adjust Smart Environment include/exclude settings in the Environment window or plugin settings.</p>',
-        '<p class="setting-item-description"><strong>Precedence:</strong> Entries in the exclude filter always win when they match, even if the same path fragment appears in the include filter.</p>'
-      ].join("")
-    },
-    "exclude_inlinks": {
-      group: "Connections filters",
-      name: "Exclude inlinks (backlinks)",
-      type: "toggle",
-      scope_class: "pro-setting",
-      description: "Exclude notes that already link to the current note from the connections results."
-    },
-    "exclude_outlinks": {
-      group: "Connections filters",
-      name: "Exclude outlinks",
-      type: "toggle",
-      scope_class: "pro-setting",
-      description: "Exclude notes that are already linked from within the current note from appearing in the connections results."
-    },
-    "include_filter": {
-      group: "Connections filters",
-      name: "Include filter",
-      type: "text",
-      scope_class: "pro-setting",
-      description: "Comma-separated path fragments that must appear in the note path. Matches use case-sensitive substring checks; trim spaces or wrap folder names like `Daily/`. This only affects the results list; Smart Environment still embeds matching notes unless excluded there."
-    },
-    "exclude_filter": {
-      group: "Connections filters",
-      name: "Exclude filter",
-      type: "text",
-      scope_class: "pro-setting",
-      description: "Comma-separated path fragments to omit from results. Exclusions run before includes, so any matching fragment removes the note even if it also appears in `Include filter`. Use Smart Environment include/exclude settings to stop notes from being embedded altogether."
-    },
-    "frontmatter_filter_include": {
-      group: "Connections filters",
-      name: "Frontmatter include filter",
-      type: "text",
-      scope_class: "pro-setting",
-      description: "Newline-delimited frontmatter matchers (ex. status or status:open). Case-insensitive key and value matching."
-    },
-    "frontmatter_filter_exclude": {
-      group: "Connections filters",
-      name: "Frontmatter exclude filter",
-      type: "text",
-      scope_class: "pro-setting",
-      description: "Newline-delimited frontmatter matchers removed from results. Exclude entries take precedence over include entries."
-    },
-    // hide frontmatter blocks from connections results
-    "exclude_frontmatter_blocks": {
-      group: "Connections filters",
-      name: "Hide frontmatter blocks in results",
-      type: "toggle",
-      scope_class: "pro-setting",
-      description: "Show only sources in the connections results (no frontmatter blocks)."
-    }
-  };
-  if (!scope.env.smart_blocks.settings.embed_blocks) {
-    config.results_collection_key = {
-      type: "html",
-      value: '<p>Enable "Embed blocks" in Smart Blocks settings to use block connections.</p>',
-      name: "Connection results type"
-    };
-  }
-  if (scope.connections_list_component_settings_config) {
-    config = insert_settings_after("results_limit", config, scope.connections_list_component_settings_config);
-  }
-  return config;
-}
-var connections_lists_default = {
-  class: ConnectionsLists,
-  collection_key: "connections_lists",
-  item_type: ConnectionsList,
-  settings_config: settings_config10
-};
-
-// src/components/connections_codeblock.css
-var connections_codeblock_default = ".connections-codeblock {\n  .connections-top-bar {\n    display: flex;\n    gap: 0.5rem 1rem;\n\n    .connections-actions {\n      display: flex;\n      flex-direction: row;\n      flex-wrap: wrap;\n      align-items: center;\n      gap: 0.5rem;\n      span {\n        font-weight: 600;\n        justify-self: end;\n      }\n    }\n  }\n  .connections-list {\n    padding-top: 0.85rem;\n\n    > .sc-collapsed ul {\n      display: none;\n    }\n    > .sc-collapsed span svg {\n      transform: rotate(-90deg);\n    }\n    > .sc-result-pinned {\n      box-shadow: 0 0 0 1px var(--interactive-accent);\n      border-radius: var(--radius-s);\n      background-color: var(--background-modifier-hover);\n    }\n  }\n}";
-
 // src/utils/connections_list_item_state.js
 function build_prefixed_connection_key(collection_key, item_key) {
-  if (typeof item_key !== "string" || !item_key.length) return item_key;
-  if (item_key.includes(":")) return item_key;
-  if (typeof collection_key !== "string" || !collection_key.length) return item_key;
   return `${collection_key}:${item_key}`;
 }
 function apply_hidden_state(connections, prefixed_key, hidden_at = Date.now()) {
@@ -35443,22 +37251,553 @@ function is_connection_hidden(connections, prefixed_key) {
   if (!state || typeof state !== "object") return false;
   return state.hidden !== void 0 && state.hidden !== null;
 }
+function resolve_connection_feedback(target_item, candidate_item) {
+  const collection_key = candidate_item?.collection_key;
+  const item_key = candidate_item?.key;
+  if (!collection_key || !item_key) return { state: "default" };
+  const prefixed_key = `${collection_key}:${item_key}`;
+  const connections = target_item?.data?.connections;
+  if (is_connection_pinned(connections, prefixed_key)) return { state: "pinned" };
+  if (is_connection_hidden(connections, prefixed_key)) return { state: "hidden" };
+  return { state: "default" };
+}
+
+// src/utils/copy_connections_filter.js
+var connections_filter_keys = Object.freeze([
+  "exclude_keys",
+  "exclude_key_starts_with_any",
+  "exclude_key_includes_any",
+  "exclude_key_ends_with_any",
+  "key_ends_with",
+  "key_starts_with",
+  "key_starts_with_any",
+  "key_includes",
+  "key_includes_any",
+  "frontmatter"
+]);
+function copy_connections_filter(filter = {}) {
+  filter ||= {};
+  for (const key of Object.keys(filter)) {
+    if (!connections_filter_keys.includes(key)) {
+      throw new TypeError(`Unsupported Connections filter: "${key}". Use canonical Connections filter fields.`);
+    }
+  }
+  const copied = { ...filter };
+  for (const key of [
+    "exclude_keys",
+    "exclude_key_starts_with_any",
+    "exclude_key_ends_with_any",
+    "key_includes_any",
+    "exclude_key_includes_any"
+  ]) {
+    if (Array.isArray(filter[key])) copied[key] = [...filter[key]];
+  }
+  if (filter.frontmatter) {
+    copied.frontmatter = { ...filter.frontmatter };
+    for (const key of ["include", "exclude"]) {
+      if (Array.isArray(filter.frontmatter[key])) {
+        copied.frontmatter[key] = [...filter.frontmatter[key]];
+      }
+    }
+  }
+  return copied;
+}
+
+// src/items/connections_list.js
+var ConnectionsList = class extends CollectionItem2 {
+  static key = "connections_list";
+  // Pair each raw snapshot with its preparation, including coalesced callers.
+  // Weak keys avoid retaining results after their presenters release them.
+  _result_params = /* @__PURE__ */ new WeakMap();
+  static get defaults() {
+    return { data: {} };
+  }
+  get_key() {
+    return `${this.data.collection_key}:${this.data.item_key}`;
+  }
+  /**
+   * Produce ranked connections for the current source item.
+   * @param {object} params
+   * @note cannot call with different params until promise resolves
+   * @returns {Promise<Array>}
+   */
+  async get_results(params = {}) {
+    if (this._results_promise) return this._results_promise;
+    const pending = this._get_results(params);
+    this._results_promise = pending;
+    try {
+      return await pending;
+    } finally {
+      if (this._results_promise === pending) this._results_promise = null;
+    }
+  }
+  async _get_results(params = {}) {
+    if (typeof this.actions.connections_list_pre_process === "function") {
+      await this.actions.connections_list_pre_process(params);
+    }
+    const start_ms = Date.now();
+    let results = this.filter_and_score(params);
+    const end_ms = Date.now();
+    results = await this.post_process(results, params);
+    results = results.filter((result) => this.is_candidate_eligible(result.item, params)).slice(0, normalize_limit(params.limit, normalize_limit(this.settings?.results_limit, 20)));
+    results = results.map((r) => Object.assign(r, {
+      connections_list: this,
+      feedback: resolve_connection_feedback(this.item, r.item)
+    }));
+    this._result_params.set(results, {
+      ...params,
+      filter: copy_connections_filter(params.filter)
+    });
+    this.results = results;
+    this.emit_event("connections:get_results", {
+      elapsed_ms: end_ms - start_ms
+    });
+    return results;
+  }
+  /**
+   * Test hard eligibility using prepared retrieval params, never feedback state.
+   * @param {object} candidate_item
+   * @param {object} params
+   * @returns {boolean}
+   */
+  is_candidate_eligible(candidate_item, params = {}) {
+    if (!candidate_item?.vec?.length) return false;
+    const collection_key = params.results_collection_key || this.collection.results_collection_key;
+    if (candidate_item.collection_key !== collection_key) return false;
+    const target_item = params.to_item || this.item;
+    if (candidate_item.key === target_item.key) return false;
+    if (candidate_item.vec.length !== target_item.vec?.length) return false;
+    return candidate_item.filter(params.filter) !== false;
+  }
+  /**
+   * Resolve hard-eligible target feedback for presentation supplementation.
+   * Call after retrieval/preprocessing so configured and workflow filters apply.
+   * Does not score, order, or persist results.
+   * @param {object} params - Prepared retrieval params.
+   * @param {{states: Array<'pinned'|'hidden'>}} options
+   * @returns {Array<{item: object, feedback: {state: string}}>}
+   */
+  get_feedback_items(params, { states }) {
+    const items = [];
+    for (const key of Object.keys(this.item.data?.connections || {})) {
+      const separator = key.indexOf(":");
+      if (separator < 1) continue;
+      const collection_key = key.slice(0, separator);
+      const item = this.env[collection_key]?.get(key.slice(separator + 1));
+      if (!this.is_candidate_eligible(item, params)) continue;
+      const feedback = resolve_connection_feedback(this.item, item);
+      if (states.includes(feedback.state)) items.push({ item, feedback });
+    }
+    return items;
+  }
+  filter_and_score(params = {}) {
+    const collection = this.env[params.results_collection_key];
+    if (!collection?.items) return [];
+    const source_item = params.to_item || this.item;
+    const desired_limit = normalize_limit(
+      params.limit,
+      normalize_limit(this.settings?.results_limit, 20)
+    );
+    if (source_item?.vec?.length) {
+      const file_info = collection.embeddings?.get_active_file_info();
+      const file_name = file_info?.file;
+      const total_candidates = collection.embeddings._persisted_lengths_by_file[file_name] / collection.embeddings.dims;
+      if (total_candidates > 0) {
+        let requested_k = Math.min(
+          total_candidates,
+          Math.max(desired_limit * 4, desired_limit + 25, 50)
+        );
+        while (true) {
+          const top_k = collection.embeddings.top_k({
+            vec: source_item.vec,
+            k: requested_k
+          });
+          const results = [];
+          const score_errors = [];
+          top_k.forEach(({ item, score }) => {
+            const target = item;
+            if (!this.is_candidate_eligible(target, params)) return;
+            if (params.score_algo_key !== "similarity") {
+              const scored = target.score({ ...params, to_item_similarity: score });
+              if (!scored?.score) {
+                if (scored?.error) score_errors.push(scored);
+              }
+              results.push(scored);
+              return;
+            }
+            results.push({ score, item: target });
+          });
+          if (results.length >= desired_limit || requested_k >= total_candidates) {
+            if (score_errors.length) {
+              console.warn("Score errors:", score_errors);
+            }
+            return normalize_similarity_scores(results.sort(sort_by_score_descending2).slice(0, desired_limit));
+          }
+          requested_k = Math.min(total_candidates, requested_k * 2);
+        }
+      }
+    }
+    return [];
+  }
+  async post_process(results, params = {}) {
+    if (!results?.length) return [];
+    const action_key = params.connections_post_process ?? this.settings.connections_post_process;
+    const post_process_action = this.actions[action_key];
+    let processed_results = results;
+    if (typeof post_process_action === "function") {
+      const response = await post_process_action(results, params);
+      if (Array.isArray(response)) {
+        processed_results = response.filter(Boolean);
+        if (!processed_results.length) processed_results = results;
+      } else if (response !== void 0 && response !== null) {
+        console.warn(`connections post_process '${action_key}' returned non-array`, response);
+      }
+    } else if (action_key && action_key !== "none") {
+      console.warn(`Post-process action "${action_key}" not found, falling back to base results.`);
+    }
+    return processed_results;
+  }
+  get item() {
+    return this.env[this.data.collection_key]?.items[this.data.item_key];
+  }
+};
+function normalize_limit(limit, fallback = 20) {
+  const numeric_limit = Number(limit);
+  if (Number.isFinite(numeric_limit) && numeric_limit > 0) {
+    return Math.floor(numeric_limit);
+  }
+  return fallback;
+}
+function normalize_similarity_scores(results = []) {
+  if (!results.length) return results;
+  if (results.some((result) => result.score > 0.5)) return results;
+  if (!results.some((result) => result.score > 0)) return results;
+  while (!results.some((result) => result.score > 0.5)) {
+    results.forEach((result) => {
+      result.score *= 2;
+    });
+  }
+  return results;
+}
+
+// migrations/migrate_connections_display_settings.js
+function migrate_connections_display_settings(settings, default_item_key) {
+  const legacy_list_key = settings.connections_list_component_key;
+  let legacy_item_key = settings.components?.connections_list_v4_2?.connections_list_item_component_key ?? settings.connections_list_item_component_key;
+  if (legacy_list_key === "connections_list_v3" || legacy_list_key === "connections_list_v4") {
+    legacy_item_key = "connections_list_item_v3";
+  } else if (legacy_list_key === "connections_list_v4_2") {
+    legacy_item_key ??= "connections_list_item_v4";
+  }
+  const display_settings = [
+    ["connections_list_component_key", "show_connections_graph", "connections_graph_component_key", true],
+    ["footer_connections_list_component_key", "footer_show_connections_graph", "footer_connections_graph_component_key", false]
+  ];
+  for (const [list_key, show_key, graph_key, default_show_graph] of display_settings) {
+    const legacy_key = settings[list_key];
+    const show_graph = settings[show_key] ?? (legacy_key ? legacy_key !== "connections_list_v3" : default_show_graph);
+    if (settings[show_key] === false) settings[graph_key] = "none";
+    settings[graph_key] ??= show_graph ? "connections_graph_v1" : "none";
+    if (settings[graph_key] === "connections_graph_v2") settings[graph_key] = "connections_graph_v1";
+    delete settings[list_key];
+    delete settings[show_key];
+  }
+  const item_key = legacy_item_key ?? default_item_key;
+  if (item_key) {
+    const is_group = (value) => value && typeof value === "object" && !Array.isArray(value);
+    if (!is_group(settings.components)) settings.components = {};
+    if (!is_group(settings.components.connections_list)) settings.components.connections_list = {};
+    settings.components.connections_list.connections_list_item_component_key ??= item_key;
+  }
+  delete settings.connections_list_item_component_key;
+  for (const component_key of ["connections_list_v3", "connections_list_v4", "connections_list_v4_2"]) {
+    delete settings.components?.[component_key];
+  }
+}
+
+// src/utils/insert_settings_after.js
+function insert_settings_after(anchor_key, config, merge_object) {
+  const config_entries = Object.entries({ ...config });
+  const anchor_i = config_entries.findIndex(([key]) => key === anchor_key);
+  if (anchor_i !== -1) {
+    if (merge_object && Object.keys(merge_object).length > 0) {
+      const entries = Object.entries(merge_object);
+      config_entries.splice(anchor_i + 1, 0, ...entries);
+    }
+  }
+  return Object.fromEntries(config_entries);
+}
+
+// src/collections/connections_lists.js
+var ConnectionsLists = class extends Collection2 {
+  static version = 1;
+  process_load_queue() {
+  }
+  // no persisting data (for now)
+  async init() {
+    const migrate = (settings) => migrate_connections_display_settings(
+      settings,
+      this.config?.components?.connections_list_item_v4 ? "connections_list_item_v4" : void 0
+    );
+    if (this.env.smart_settings?.init_group) this.env.smart_settings.init_group(this.collection_key, migrate);
+    else migrate(this.settings);
+  }
+  static get default_settings() {
+    return {
+      results_collection_key: "smart_sources",
+      score_algo_key: "similarity",
+      connections_post_process: "none",
+      results_limit: 20,
+      connections_view_location: "right",
+      exclude_frontmatter_blocks: true,
+      frontmatter_filter_include: "",
+      frontmatter_filter_exclude: "",
+      // Collection init resolves graph and result-style defaults after reading legacy preferences.
+      components: {
+        connections_list: {},
+        connections_list_item_v3: {
+          render_markdown: true,
+          show_full_path: false
+        }
+      }
+    };
+  }
+  get settings_config() {
+    return settings_config10(this);
+  }
+  new_connections_list(item) {
+    return new this.item_type(this.env, {
+      collection_key: item.collection_key,
+      item_key: item.key
+    });
+  }
+  new_item(item) {
+    const connections_list = this.new_connections_list(item);
+    this.set(connections_list);
+    Object.defineProperty(item, "connections", {
+      get: () => connections_list,
+      configurable: true
+    });
+    return connections_list;
+  }
+  get_connections_graph_component_options() {
+    return [
+      { value: "none", name: "None" },
+      ...Object.entries(this.env.config.components || {}).filter(([key]) => key.startsWith("connections_graph_")).map(([value, component]) => ({ value, name: component.display_name || value, description: component.description }))
+    ];
+  }
+  get_connections_list_item_options() {
+    return Object.entries(this.env.config.components || {}).filter(([key, fn]) => key.startsWith("connections_list_item_")).map(([value, fn]) => ({ value, name: fn.display_name || value, description: fn.description }));
+  }
+  get score_algo_key() {
+    const stored_key = this.settings?.score_algo_key;
+    if (this.env.config?.actions?.[stored_key]) return stored_key;
+    return "similarity";
+  }
+  get results_collection_key() {
+    const stored_key = this.settings?.results_collection_key;
+    if (this.env[stored_key]) return stored_key;
+    return "smart_sources";
+  }
+  get frontmatter_inclusions() {
+    return parse_frontmatter_filter_lines(this.settings.frontmatter_filter_include);
+  }
+  get frontmatter_exclusions() {
+    return parse_frontmatter_filter_lines(this.settings.frontmatter_filter_exclude);
+  }
+  get_connections_graph_component_settings_config(component_key) {
+    const component_module = this.env.config.components?.[component_key];
+    const config = typeof component_module?.settings_config === "function" ? component_module.settings_config(this) : component_module?.settings_config;
+    if (!config) return null;
+    return Object.fromEntries(
+      Object.entries(config).map(([key, value]) => [`components.${component_key}.${key}`, value])
+    );
+  }
+  get connections_list_component_settings_config() {
+    const component_key = "connections_list";
+    const component_module = this.env.config.components?.[component_key];
+    const config = typeof component_module?.settings_config === "function" ? component_module.settings_config(this) : component_module?.settings_config;
+    if (!config) return null;
+    return Object.fromEntries(
+      Object.entries(config).map(([k, v]) => {
+        return [`components.${component_key}.${k}`, v];
+      })
+    );
+  }
+};
+function settings_config10(scope) {
+  let config = {
+    "results_collection_key": {
+      name: "Connection results type",
+      type: "dropdown",
+      description: "Choose whether results should be sources or blocks.",
+      option_1: "smart_sources|Sources",
+      // DEPRECATED
+      option_2: "smart_blocks|Blocks",
+      // DEPRECATED
+      options_callback: () => {
+        const options = [
+          { value: "smart_sources", name: "Sources" }
+        ];
+        if (scope.env.smart_blocks) {
+          options.push({ value: "smart_blocks", name: "Blocks" });
+        }
+        return options;
+      }
+    },
+    "results_limit": {
+      name: "Results limit",
+      type: "number",
+      description: "Adjust the number of connections displayed in the connections view (default 20)."
+    },
+    "connections_view_location": {
+      group: "Display",
+      name: "Default Connections sidebar",
+      type: "dropdown",
+      description: "Choose where new Connections views open. Existing views stay where you put them.",
+      option_1: "right|Right sidebar",
+      // DEPRECATED
+      option_2: "left|Left sidebar",
+      // DEPRECATED
+      options_callback: () => {
+        return [
+          { value: "right", name: "Right sidebar" },
+          { value: "left", name: "Left sidebar" }
+        ];
+      }
+    },
+    "connections_graph_component_key": {
+      group: "Display",
+      name: "Graph style",
+      type: "dropdown",
+      description: "Choose the graph visualization for the Connections view and code blocks, or None to hide it.",
+      options_callback: (scope2) => scope2.get_connections_graph_component_options()
+    },
+    "inline_connections": {
+      group: "Inline connections",
+      name: "Show inline connections",
+      type: "toggle",
+      scope_class: "pro-setting",
+      description: "Shows connections for each block within the note. Hover connections icon to see list of connections."
+    },
+    "footer_connections": {
+      group: "Footer connections",
+      name: "Show footer connections",
+      type: "toggle",
+      description: "Show connections at the bottom of each note."
+    },
+    "footer_connections_graph_component_key": {
+      group: "Footer connections",
+      name: "Graph style",
+      type: "dropdown",
+      description: "Choose the graph visualization for footer connections, or None to hide it.",
+      options_callback: (scope2) => scope2.get_connections_graph_component_options()
+    },
+    filters_helper: {
+      group: "Connections filters",
+      type: "html",
+      value: [
+        '<p class="setting-item-description"><strong>Filter tips:</strong> Use comma-separated folder or file path fragments such as <code>Projects/Clients</code>. Values are trimmed automatically and compared using case-sensitive substring matches.</p>',
+        '<p class="setting-item-description"><strong>Result vs ingestion:</strong> Connections filters only hide results after Smart Environment builds its dataset. To stop notes from being indexed, adjust Smart Environment include/exclude settings in the Environment window or plugin settings.</p>',
+        '<p class="setting-item-description"><strong>Precedence:</strong> Entries in the exclude filter always win when they match, even if the same path fragment appears in the include filter.</p>'
+      ].join("")
+    },
+    "exclude_inlinks": {
+      group: "Connections filters",
+      name: "Exclude inlinks (backlinks)",
+      type: "toggle",
+      scope_class: "pro-setting",
+      description: "Exclude notes that already link to the current note from the connections results."
+    },
+    "exclude_outlinks": {
+      group: "Connections filters",
+      name: "Exclude outlinks",
+      type: "toggle",
+      scope_class: "pro-setting",
+      description: "Exclude notes that are already linked from within the current note from appearing in the connections results."
+    },
+    "include_filter": {
+      group: "Connections filters",
+      name: "Include filter",
+      type: "text",
+      debounce_ms: 500,
+      scope_class: "pro-setting",
+      description: "Comma-separated path fragments that must appear in the note path. Matches use case-sensitive substring checks; trim spaces or wrap folder names like `Daily/`. This only affects the results list; Smart Environment still embeds matching notes unless excluded there."
+    },
+    "exclude_filter": {
+      group: "Connections filters",
+      name: "Exclude filter",
+      type: "text",
+      debounce_ms: 500,
+      scope_class: "pro-setting",
+      description: "Comma-separated path fragments to omit from results. Exclusions run before includes, so any matching fragment removes the note even if it also appears in `Include filter`. Use Smart Environment include/exclude settings to stop notes from being embedded altogether."
+    },
+    "frontmatter_filter_include": {
+      group: "Connections filters",
+      name: "Frontmatter include filter",
+      type: "text",
+      scope_class: "pro-setting",
+      description: "Newline-delimited frontmatter matchers (ex. status or status:open). Case-insensitive key and value matching."
+    },
+    "frontmatter_filter_exclude": {
+      group: "Connections filters",
+      name: "Frontmatter exclude filter",
+      type: "text",
+      scope_class: "pro-setting",
+      description: "Newline-delimited frontmatter matchers removed from results. Exclude entries take precedence over include entries."
+    },
+    // hide frontmatter blocks from connections results
+    "exclude_frontmatter_blocks": {
+      group: "Connections filters",
+      name: "Hide frontmatter blocks in results",
+      type: "toggle",
+      scope_class: "pro-setting",
+      description: "Show only sources in the connections results (no frontmatter blocks)."
+    }
+  };
+  if (!scope.env.smart_blocks.settings.embed_blocks) {
+    config.results_collection_key = {
+      type: "html",
+      value: '<p>Enable "Embed blocks" in Smart Blocks settings to use block connections.</p>',
+      name: "Connection results type"
+    };
+  }
+  if (scope.connections_list_component_settings_config) {
+    config = insert_settings_after("connections_graph_component_key", config, scope.connections_list_component_settings_config);
+  }
+  const configured_graphs = /* @__PURE__ */ new Set();
+  for (const [graph_key, group, default_graph_key] of [
+    ["connections_graph_component_key", "Display", "connections_graph_v1"],
+    ["footer_connections_graph_component_key", "Footer connections", "none"]
+  ]) {
+    const requested_graph_key = scope.settings[graph_key] ?? default_graph_key;
+    if (requested_graph_key === "none") continue;
+    const component_key = scope.env.config.components?.[requested_graph_key] ? requested_graph_key : "connections_graph_v1";
+    if (configured_graphs.has(component_key)) continue;
+    const graph_settings = scope.get_connections_graph_component_settings_config(component_key);
+    if (!graph_settings) continue;
+    configured_graphs.add(component_key);
+    config = insert_settings_after(graph_key, config, Object.fromEntries(
+      Object.entries(graph_settings).map(([key, value]) => [key, { ...value, group }])
+    ));
+  }
+  return config;
+}
+var connections_lists_default = {
+  class: ConnectionsLists,
+  collection_key: "connections_lists",
+  item_type: ConnectionsList,
+  settings_config: settings_config10
+};
 
 // src/utils/filter_hidden_results.js
-function filter_hidden_results(results = [], connections_state = {}) {
+function filter_hidden_results(results = [], target_item) {
   if (!Array.isArray(results) || !results.length) return [];
-  if (!connections_state || typeof connections_state !== "object") return results;
-  return results.filter((result) => {
-    const item = result?.item;
-    if (!item) return false;
-    const prefixed_key = build_prefixed_connection_key(item.collection_key, item.key);
-    const state = connections_state[prefixed_key];
-    if (!state || typeof state !== "object") return true;
-    const hidden = state.hidden !== void 0 && state.hidden !== null;
-    const pinned = state.pinned !== void 0 && state.pinned !== null;
-    return !(hidden && !pinned);
-  });
+  return results.filter((result) => result?.item && resolve_connection_feedback(target_item, result.item).state !== "hidden");
 }
+
+// src/components/connections_codeblock.css
+var connections_codeblock_default = ".connections-codeblock {\n  .connections-top-bar {\n    display: flex;\n    gap: 0.5rem 1rem;\n\n    .connections-actions {\n      display: flex;\n      flex-direction: row;\n      flex-wrap: wrap;\n      align-items: center;\n      gap: 0.5rem;\n      span {\n        font-weight: 600;\n        justify-self: end;\n      }\n    }\n  }\n  .connections-list {\n    padding-top: 0.85rem;\n\n    > .sc-collapsed ul {\n      display: none;\n    }\n    > .sc-collapsed span svg {\n      transform: rotate(-90deg);\n    }\n    > .sc-result-pinned {\n      box-shadow: 0 0 0 1px var(--interactive-accent);\n      border-radius: var(--radius-s);\n      background-color: var(--background-modifier-hover);\n    }\n  }\n}";
 
 // src/components/connections_codeblock.js
 async function build_html26(connections_list, opts = {}) {
@@ -35523,22 +37862,33 @@ async function render28(connections_list, opts = {}) {
   const frag = this.create_doc_fragment(html);
   this.apply_style_sheet(connections_codeblock_default);
   const container = frag.firstElementChild;
-  post_process25.call(this, connections_list, container, opts);
+  post_process25.call(this, connections_list, container, opts).catch((err) => {
+    console.error(err);
+  });
   return frag;
 }
 async function post_process25(connections_list, container, opts = {}) {
   const list_container = container.querySelector(".connections-list-container");
   const env = connections_list.env;
+  const connections_settings = opts.connections_settings ?? {};
+  let visible_results = [];
+  let render_id = 0;
   const render_list = async () => {
-    const connections_list_component_key = opts.connections_list_component_key || connections_list.connections_list_component_key || "connections_list_v4";
+    const current_render = ++render_id;
+    visible_results = [];
     const list = await env.smart_components.render_component(
-      connections_list_component_key,
+      "connections_results",
       connections_list,
       {
         ...opts,
+        connections_settings,
+        on_visible_results(results) {
+          if (current_render === render_id) visible_results = results;
+        },
         render_connections: render_list
       }
     );
+    if (current_render !== render_id) return;
     this.empty(list_container);
     list_container.appendChild(list);
   };
@@ -35562,7 +37912,7 @@ async function post_process25(connections_list, container, opts = {}) {
     const expand_all_button = container.querySelector('[data-action="expand-all"]');
     expand_all_button?.addEventListener("click", async () => {
       await run_action("connections_list_toggle_expanded", {
-        connections_settings: connections_list.settings,
+        connections_settings,
         container,
         expanded: true,
         event_source: "connections_codeblock.expand_all"
@@ -35571,7 +37921,7 @@ async function post_process25(connections_list, container, opts = {}) {
     const collapse_all_button = container.querySelector('[data-action="collapse-all"]');
     collapse_all_button?.addEventListener("click", async () => {
       await run_action("connections_list_toggle_expanded", {
-        connections_settings: connections_list.settings,
+        connections_settings,
         container,
         expanded: false,
         event_source: "connections_codeblock.collapse_all"
@@ -35579,17 +37929,15 @@ async function post_process25(connections_list, container, opts = {}) {
     });
     const context_button = container.querySelector('[data-action="send-to-smart-context"]');
     context_button?.addEventListener("click", async () => {
-      const visible_results = await get_visible_results_fallback(connections_list, opts);
       await run_action("connections_list_send_to_context", {
-        visible_results,
+        visible_results: filter_hidden_results(visible_results, connections_list.item),
         event_source: "connections_codeblock.send_to_smart_context"
       });
     });
     const copy_links_button = container.querySelector('[data-action="copy-as-links"]');
     copy_links_button?.addEventListener("click", async () => {
-      const visible_results = await get_visible_results_fallback(connections_list, opts);
       await run_action("connections_list_copy_as_links", {
-        visible_results,
+        visible_results: filter_hidden_results(visible_results, connections_list.item),
         event_source: "connections_codeblock.copy_as_links"
       });
     });
@@ -35606,28 +37954,19 @@ async function post_process25(connections_list, container, opts = {}) {
       });
     });
   }
-  render_list();
+  render_list().catch((err) => {
+    console.error(err);
+    this.empty(list_container);
+    const error_message = list_container.ownerDocument.createElement("p");
+    error_message.classList.add("sc-connections-error");
+    error_message.textContent = `Unable to load connections: ${typeof err?.message === "string" ? err.message : "Unknown error"}`;
+    list_container.appendChild(error_message);
+  });
   return container;
-}
-async function get_visible_results_fallback(connections_list, opts = {}) {
-  const raw_results = await get_results_fallback(connections_list, opts);
-  const connections_state = connections_list?.item?.data?.connections || {};
-  return filter_hidden_results(raw_results, connections_state);
-}
-async function get_results_fallback(connections_list, opts = {}) {
-  const cached = Array.isArray(connections_list?.results) ? connections_list.results : [];
-  if (cached.length) return cached;
-  try {
-    const results = await connections_list.get_results({ ...opts });
-    return Array.isArray(results) ? results : [];
-  } catch (err) {
-    console.error("Failed to fetch connections results", err);
-    return [];
-  }
 }
 
 // src/components/connections_footer_view.css
-var connections_footer_view_default = ".sc-connections-footer-hidden {\n  display: none;\n}\n\n.sc-footer-backlink-pane {\n  position: relative;\n}\n\n.sc-footer-connections-icon {\n  --icon-size: var(--icon-s, 16px);\n  align-items: center;\n  align-self: center;\n  display: inline-flex;\n  flex: 0 0 var(--icon-size);\n  height: var(--icon-size);\n  justify-content: center;\n  line-height: 0;\n  margin-inline-end: var(--size-2-2, 4px);\n  width: var(--icon-size);\n\n  svg {\n    display: block;\n    height: 100%;\n    width: 100%;\n  }\n}\n\n.connections-footer-view-shell {\n  .connections-list-container.sc-footer-list-collapsed {\n    display: none;\n  }\n\n  .connections-list {\n    padding-top: 0.85rem;\n\n    > .sc-collapsed ul {\n      display: none;\n    }\n    > .sc-collapsed span svg {\n      transform: rotate(-90deg);\n    }\n    > .sc-result-pinned {\n      box-shadow: 0 0 0 1px var(--interactive-accent);\n      border-radius: var(--radius-s);\n      background-color: var(--background-modifier-hover);\n    }\n  }\n}\n\n";
+var connections_footer_view_default = ".sc-connections-footer-hidden {\n  display: none;\n}\n\n/* Keep the footer above Obsidian's flexible backlinks row so spare space stays below both panels. */\n.cm-sizer.has-backlinks:has(> .sc-connections-footer:not(.sc-connections-footer-hidden)) {\n  grid-template-rows:\n    [title] auto\n    [properties] auto\n    [text] auto\n    [sc-connections] auto\n    [backlinks] minmax(min-content, 1fr);\n\n  > .sc-connections-footer {\n    grid-column: 1 / -1;\n    grid-row: sc-connections;\n  }\n}\n\n.sc-connections-footer {\n  min-width: 0;\n  border-top: var(--border-width, 1px) solid var(--background-modifier-border);\n\n  > .status-bar-mobile {\n    position: relative;\n    border-style: none;\n  }\n}\n\n.sc-footer-backlink-pane {\n  position: relative;\n  padding: var(--size-4-3) 0 0;\n}\n\n.sc-footer-connections-icon {\n  --icon-size: var(--icon-s, 16px);\n  align-items: center;\n  align-self: center;\n  display: inline-flex;\n  flex: 0 0 var(--icon-size);\n  height: var(--icon-size);\n  justify-content: center;\n  line-height: 0;\n  margin-inline-end: var(--size-2-2, 4px);\n  width: var(--icon-size);\n\n  svg {\n    display: block;\n    height: 100%;\n    width: 100%;\n  }\n}\n\n.connections-footer-view-shell {\n  .connections-list-container.sc-footer-list-collapsed {\n    display: none;\n  }\n\n  .connections-list {\n    padding-top: 0.85rem;\n\n    > .sc-collapsed ul {\n      display: none;\n    }\n    > .sc-collapsed span svg {\n      transform: rotate(-90deg);\n    }\n    > .sc-result-pinned {\n      box-shadow: 0 0 0 1px var(--interactive-accent);\n      border-radius: var(--radius-s);\n      background-color: var(--background-modifier-hover);\n    }\n  }\n}\n\n";
 
 // src/components/connections_footer_view.js
 var FOOTER_FOLDED_STORAGE_KEY = "sc_footer_connections_folded";
@@ -35650,7 +37989,7 @@ function apply_footer_fold_state(header_container, list_container, folded) {
   header_container.classList.remove("is-collapsed");
 }
 async function build_html27(view, opts = {}) {
-  const html = `<div class="embedded-backlinks">
+  const html = `<div class="sc-connections-footer">
     <div class="backlink-pane sc-footer-backlink-pane">
       <div class="tree-item-self is-clickable" aria-label="Click to collapse">
         <div class="sc-footer-connections-icon" aria-hidden="true">
@@ -35696,12 +38035,12 @@ async function post_process26(view, container, opts = {}) {
     return container;
   }
   const connections_list = connections_item.connections || env.connections_lists.new_item(connections_item);
-  const connections_list_component_key = opts.connections_list_component_key || env.connections_lists.settings.footer_connections_list_component_key || "connections_list_v3";
   const list = await env.smart_components.render_component(
-    connections_list_component_key,
+    "connections_results",
     connections_list,
     {
       ...opts,
+      footer: true,
       render_connections: view.render_view.bind(view)
     }
   );
@@ -35710,8 +38049,19 @@ async function post_process26(view, container, opts = {}) {
   return container;
 }
 
+// src/components/connections-graph/v1.js
+var import_obsidian55 = require("obsidian");
+
+// src/utils/get_graph_connections_results.js
+function get_graph_connections_results(connections_list, params, ranked_results) {
+  params = connections_list._result_params.get(ranked_results) || params;
+  const seen = new Set(ranked_results.map((result) => `${result.item.collection_key}:${result.item.key}`));
+  const supplements = connections_list.get_feedback_items(params, { states: ["pinned", "hidden"] }).filter(({ item }) => !seen.has(`${item.collection_key}:${item.key}`)).map(({ item, feedback }) => ({ item, feedback }));
+  return [...ranked_results, ...supplements];
+}
+
 // src/components/connections-graph/v1.css
-var v1_default = ".connections-graph {\n  position: relative;\n  width: 100%;\n  block-size: auto;\n  container-type: inline-size;\n}\n\n.sc-graph-svg {\n  width: 100%;\n  aspect-ratio: 1 / 1; /* keep square; height follows width */\n  height: auto;\n  display: block;\n  border-radius: var(--radius-m);\n  border: 1px solid var(--background-modifier-border);\n  background: var(--background-secondary);\n  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--background-modifier-hover) 50%, transparent);\n}\n\n/* Details mount */\n.sc-graph-details {\n  margin-block-start: 10px;\n}\n\n/* Nodes (small, Obsidian-like) */\n.sc-graph-node .sc-graph-node-dot {\n  fill: var(--background-primary);\n  stroke: var(--color-base-100);\n  stroke-width: 1.25px;\n  transition: stroke-width 120ms ease, stroke 120ms ease, fill 120ms ease;\n}\n\n.sc-graph-node-center .sc-graph-node-dot {\n  fill: color-mix(in srgb, var(--interactive-accent) 18%, var(--background-primary));\n  stroke: var(--interactive-accent);\n  stroke-width: 1.5px;\n}\n\n.sc-graph-node-hover .sc-graph-node-dot {\n  fill: var(--background-modifier-hover);\n  stroke: var(--text-accent);\n  stroke-width: 2px;\n}\n\n/* Score as native SVG text */\n.sc-score-text {\n  font-size: 0.8em;\n  fill: var(--text-muted);\n  opacity: 0.95;\n  pointer-events: none;\n  user-select: none;\n}\n\n.sc-graph-node-hover .sc-score-text {\n  display: none;\n}\n\n/* Label text */\n.sc-node-label {\n  font-size: 0.85em;\n  font-weight: 500;\n  fill: var(--nav-item-color);\n  opacity: 0;\n  pointer-events: none;\n  user-select: none;\n  paint-order: stroke fill;\n  stroke: color-mix(in srgb, var(--background-primary) 65%, transparent);\n  stroke-width: 2px;\n  transition: opacity 120ms ease-in-out;\n}\n\n.sc-graph-node-hover .sc-node-label {\n  opacity: 0.96;\n  fill: var(--nav-item-color-active);\n}\n\n/* Explicitly hide any label rendered for the center (defense-in-depth) */\n.connections-list-container .connections-graph-container .connections-graph .sc-graph-node-center .sc-node-label {\n  display: none;\n}\n\n/* Pinned state */\n.sc-graph-node.sc-result-pinned .sc-graph-node-dot {\n  fill: color-mix(in srgb, var(--interactive-accent) 12%, var(--background-primary));\n  stroke: var(--interactive-accent);\n  stroke-width: 2px;\n  filter: drop-shadow(0 0 0.25rem color-mix(in srgb, var(--interactive-accent) 50%, transparent));\n}\n\n.sc-graph-node.sc-result-hidden .sc-graph-node-dot {\n  fill: color-mix(in srgb, var(--background-modifier-border) 40%, transparent);\n  stroke: color-mix(in srgb, var(--text-muted) 65%, transparent);\n  stroke-width: 1px;\n  opacity: 0.6;\n}\n\n/* Hidden nodes: scores always visible but muted */\n.sc-graph-node.sc-result-hidden .sc-score-text {\n  opacity: 0.4;\n  fill: var(--text-faint);\n}\n\n/* Hidden nodes: labels only appear on hover, with a softer style */\n.sc-graph-node.sc-result-hidden.sc-graph-node-hover .sc-node-label {\n  opacity: 0.85;\n  fill: var(--text-faint);\n}\n\n.sc-node-drag-handle-inner {\n  width: 100%;\n  height: 100%;\n  background: transparent;\n  cursor: grab;\n  pointer-events: auto;\n}\n\n.sc-node-drag-handle-inner:active {\n  cursor: grabbing;\n}\n";
+var v1_default = ".connections-graph {\n  position: relative;\n  width: 100%;\n  block-size: auto;\n  container-type: inline-size;\n}\n\n.sc-graph-svg {\n  width: 100%;\n  aspect-ratio: 1 / 1; /* keep square; height follows width */\n  height: auto;\n  display: block;\n  border-radius: var(--radius-m);\n  border: 1px solid var(--background-modifier-border);\n  background: var(--background-secondary);\n  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--background-modifier-hover) 50%, transparent);\n}\n\n/* Details mount */\n.sc-graph-details {\n  margin-block-start: 10px;\n}\n\n/* Nodes (small, Obsidian-like) */\n.sc-graph-node .sc-graph-node-dot {\n  fill: var(--background-primary);\n  stroke: var(--color-base-100);\n  stroke-width: 1.25px;\n  transition: stroke-width 120ms ease, stroke 120ms ease, fill 120ms ease;\n}\n\n.sc-graph-node-center .sc-graph-node-dot {\n  fill: color-mix(in srgb, var(--interactive-accent) 18%, var(--background-primary));\n  stroke: var(--interactive-accent);\n  stroke-width: 1.5px;\n}\n\n.sc-graph-node-hover .sc-graph-node-dot {\n  fill: var(--background-modifier-hover);\n  stroke: var(--text-accent);\n  stroke-width: 2px;\n}\n\n/* Score as native SVG text */\n.sc-score-text {\n  font-size: 0.8em;\n  fill: var(--text-muted);\n  opacity: 0.95;\n  pointer-events: none;\n  user-select: none;\n}\n\n.sc-graph-node-hover .sc-score-text {\n  display: none;\n}\n\n/* Label text */\n.sc-node-label {\n  font-size: 0.85em;\n  font-weight: 500;\n  fill: var(--nav-item-color);\n  opacity: 0;\n  pointer-events: none;\n  user-select: none;\n  paint-order: stroke fill;\n  stroke: color-mix(in srgb, var(--background-primary) 65%, transparent);\n  stroke-width: 2px;\n  transition: opacity 120ms ease-in-out;\n}\n\n.sc-graph-node-hover .sc-node-label {\n  opacity: 0.96;\n  fill: var(--nav-item-color-active);\n}\n\n/* Explicitly hide any label rendered for the center (defense-in-depth) */\n.connections-list-container .connections-graph-container .connections-graph .sc-graph-node-center .sc-node-label {\n  display: none;\n}\n\n/* Pinned state */\n.sc-graph-node.sc-result-pinned .sc-graph-node-dot {\n  fill: var(--interactive-accent);\n  stroke: var(--interactive-accent);\n  stroke-width: 2px;\n  filter: drop-shadow(0 0 0.25rem color-mix(in srgb, var(--interactive-accent) 50%, transparent));\n}\n\n.sc-graph-node.sc-result-hidden .sc-graph-node-dot {\n  fill: transparent;\n  stroke: color-mix(in srgb, var(--text-muted) 65%, transparent);\n  stroke-width: 1px;\n  stroke-dasharray: 2 2;\n  opacity: 0.6;\n}\n\n/* Hidden nodes: scores always visible but muted */\n.sc-graph-node.sc-result-hidden .sc-score-text {\n  opacity: 0.4;\n  fill: var(--text-faint);\n}\n\n/* Hidden nodes: labels only appear on hover, with a softer style */\n.sc-graph-node.sc-result-hidden.sc-graph-node-hover .sc-node-label {\n  opacity: 0.85;\n  fill: var(--text-faint);\n}\n\n.sc-node-drag-handle-inner {\n  width: 100%;\n  height: 100%;\n  background: transparent;\n  cursor: grab;\n  pointer-events: auto;\n}\n\n.sc-node-drag-handle-inner:active {\n  cursor: grabbing;\n}\n";
 
 // node_modules/obsidian-smart-env/src/utils/get_item_display_name.js
 var DISPLAY_SEPARATOR = " \u203A ";
@@ -35775,11 +38125,15 @@ function handle_connection_drag(obsidian_app, item, params, event) {
     item.emit_event("connections:drag_result");
   }
 }
+function handle_connection_drag_end(obsidian_app) {
+  obsidian_app.dragManager.onDragEnd();
+}
 function register_item_drag(container, item, params = {}) {
   const env = item.env;
   const app2 = env.obsidian_app;
   container.setAttribute("draggable", "true");
   container.addEventListener("dragstart", handle_connection_drag.bind(null, app2, item, params));
+  container.addEventListener("dragend", handle_connection_drag_end.bind(null, app2));
 }
 
 // src/components/connections-graph/v1.util.js
@@ -36027,42 +38381,6 @@ function project_anchor_to_ring(cx, cy, ax, ay, r) {
 }
 
 // src/components/connections-graph/v1.js
-function build_prefixed_key_set(results = []) {
-  const prefixed_keys = /* @__PURE__ */ new Set();
-  for (const result of results) {
-    const prefixed = prefixed_key_for_item(result?.item);
-    if (prefixed) prefixed_keys.add(prefixed);
-  }
-  return prefixed_keys;
-}
-function prefixed_key_for_item(item) {
-  if (!item) return void 0;
-  return build_prefixed_connection_key(item.collection_key, item.key);
-}
-function collect_hidden_entries({
-  connections_state = {},
-  existing_keys = /* @__PURE__ */ new Set(),
-  resolve_item
-} = {}) {
-  if (typeof resolve_item !== "function") return [];
-  const hidden_entries = [];
-  for (const [prefixed_key, state] of Object.entries(connections_state)) {
-    if (!state?.hidden || state?.pinned) continue;
-    if (existing_keys.has(prefixed_key)) continue;
-    const parsed = parse_prefixed_key(prefixed_key);
-    if (!parsed) continue;
-    const item = resolve_item(parsed.collection_key, parsed.item_key);
-    if (!item) continue;
-    existing_keys.add(prefixed_key);
-    hidden_entries.push({
-      item,
-      score: null,
-      is_hidden: true,
-      prefixed_key
-    });
-  }
-  return hidden_entries;
-}
 function build_node_classname({ is_center = false, is_hidden = false, is_pinned = false } = {}) {
   const classes = ["sc-graph-node"];
   if (is_center) classes.push("sc-graph-node-center");
@@ -36070,20 +38388,14 @@ function build_node_classname({ is_center = false, is_hidden = false, is_pinned 
   if (is_hidden) classes.push("sc-result-hidden");
   return classes.join(" ").trim();
 }
-function parse_prefixed_key(prefixed_key) {
-  if (typeof prefixed_key !== "string" || !prefixed_key.includes(":")) return null;
-  const [collection_key, ...rest] = prefixed_key.split(":");
-  if (!collection_key || !rest.length) return null;
-  return { collection_key, item_key: rest.join(":") };
-}
 var D3_EXPECTED_MAJOR = "7.";
 var d3_import_promise = null;
 function validate_d3_instance(d3) {
   if (!d3) return;
-  const version4 = String(d3.version || "");
-  if (version4 && !version4.startsWith(D3_EXPECTED_MAJOR)) {
+  const version9 = String(d3.version || "");
+  if (version9 && !version9.startsWith(D3_EXPECTED_MAJOR)) {
     console.warn(
-      `[connections_graph] Loaded d3 version "${version4}" but expected v${D3_EXPECTED_MAJOR}x`
+      `[connections_graph] Loaded d3 version "${version9}" but expected v${D3_EXPECTED_MAJOR}x`
     );
   }
 }
@@ -36130,28 +38442,42 @@ async function render30(connections_list, params = {}) {
   const html = await build_html28.call(this, connections_list, params);
   const frag = this.create_doc_fragment(html);
   const container = frag.querySelector(".connections-graph");
+  container.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const env = connections_list.env;
+    const menu = new import_obsidian55.Menu(env.obsidian_app);
+    env.build_menu?.("connections:graph_menu", menu, connections_list, { ...params, container });
+    if (menu.items?.length) menu.showAtMouseEvent(event);
+  });
   post_process27.call(this, connections_list, container, params);
   return container;
 }
 async function post_process27(connections_list, container, params = {}) {
-  const {
-    results = await connections_list.get_results(params)
-  } = params;
+  let disposed = false;
+  let sim = null;
+  let ro = null;
+  const disposers = [];
+  this.attach_disposer(container, () => {
+    disposed = true;
+    ro?.disconnect();
+    sim?.stop();
+    disposers.forEach((dispose) => dispose());
+  });
   try {
+    const result_entries = await get_graph_connections_results(
+      connections_list,
+      params,
+      params.results
+    );
+    if (disposed) return container;
     const d3 = await load_d3();
+    if (disposed) return container;
     const to_item = params.to_item || connections_list?.item;
     if (!to_item) throw new Error("connections_graph: could not resolve center item.");
     const env = to_item.env;
-    const connection_state = to_item?.data?.connections || {};
     const event_key_domain = params.event_key_domain || "connections";
     const drag_event_key = `${event_key_domain}:drag_result`;
-    const base_prefixed_keys = build_prefixed_key_set(results);
-    const hidden_entries = collect_hidden_entries({
-      connections_state: connection_state,
-      existing_keys: base_prefixed_keys,
-      resolve_item: (collection_key, item_key) => connections_list?.env?.[collection_key]?.get(item_key)
-    });
-    const result_entries = [...results, ...hidden_entries];
     const svg = container.querySelector("svg.sc-graph-svg");
     const viewport = svg.querySelector("g.sc-graph-viewport");
     const g_nodes = viewport.querySelector("g.nodes");
@@ -36159,7 +38485,6 @@ async function post_process27(connections_list, container, params = {}) {
     const NODE_R = 5;
     const PADDING = 24;
     const LABEL_MARGIN = 10;
-    let sim = null;
     let node_sel = null;
     const build_label_text = (item) => {
       const display = get_item_display_name3(item, { show_full_path: false }) || item?.key || "";
@@ -36210,9 +38535,10 @@ async function post_process27(connections_list, container, params = {}) {
         const cluster_vec = centers[cluster] || null;
         const node_to_cluster_sim = v && cluster_vec ? Math.max(0, Math.min(1, cos_sim2(v, cluster_vec))) : 0;
         const score = Number.isFinite(res?.score) ? +res.score : Number.isFinite(res?.og_score) ? +res.og_score : center_vec && v ? cos_sim2(center_vec, v) : null;
-        const prefixed_key = prefixed_key_for_item(r_item);
-        const isPinned = prefixed_key ? is_connection_pinned(connection_state, prefixed_key) : false;
-        const isHidden = Boolean(res?.is_hidden) || (prefixed_key ? is_connection_hidden(connection_state, prefixed_key) : false);
+        const prefixed_key = build_prefixed_connection_key(r_item.collection_key, r_item.key);
+        const feedback = resolve_connection_feedback(to_item, r_item);
+        const isPinned = feedback.state === "pinned";
+        const isHidden = feedback.state === "hidden";
         return {
           id: r_item.key,
           item: r_item,
@@ -36362,10 +38688,27 @@ async function post_process27(connections_list, container, params = {}) {
         sim.alpha(0.8).restart();
       }
     };
+    disposers.push(env.events.on("connections:feedback_changed", (event) => {
+      if (event.collection_key !== to_item.collection_key || event.item_key !== to_item.key) return;
+      node_sel.each(function(node) {
+        if (node.isCenter) return;
+        const feedback = resolve_connection_feedback(to_item, node.item);
+        node.isPinned = feedback.state === "pinned";
+        node.isHidden = feedback.state === "hidden";
+        d3.select(this).classed("sc-result-pinned", node.isPinned).classed("sc-result-hidden", node.isHidden).attr("data-pinned", node.isPinned ? "true" : null).attr("data-hidden", node.isHidden ? "true" : null);
+      });
+    }));
     layout();
-    const ro = new ResizeObserver(() => layout());
+    ro = new ResizeObserver(() => {
+      if (!disposed) layout();
+    });
     ro.observe(container);
   } catch (err) {
+    ro?.disconnect();
+    sim?.stop();
+    disposers.forEach((dispose) => dispose());
+    disposers.length = 0;
+    if (disposed) return container;
     console.error("[connections_graph] post_process error:", err);
     const fallback = activeDocument.createElement("p");
     fallback.className = "sc-no-results";
@@ -36395,7 +38738,7 @@ function build_result_detail(node, center_item) {
   return {
     collection_key,
     item_key,
-    prefixed_key: node.prefixed_key || prefixed_key_for_item(node.item) || build_prefixed_connection_key(collection_key, item_key),
+    prefixed_key: node.prefixed_key || build_prefixed_connection_key(collection_key, item_key),
     score: typeof node.score === "number" ? node.score : null,
     is_hidden: Boolean(node.isHidden),
     is_pinned: Boolean(node.isPinned),
@@ -36403,24 +38746,154 @@ function build_result_detail(node, center_item) {
     center_key: center_item?.key
   };
 }
+var display_name11 = "2D similarity map (Classic)";
+var description = "Arrange related results in a 2D map by semantic similarity.";
+
+// src/utils/build_connections_query_params.js
+var query_setting_keys = {
+  limit: "results_limit",
+  results_collection_key: "results_collection_key",
+  score_algo_key: "score_algo_key",
+  connections_post_process: "connections_post_process",
+  exclude_inlinks: "exclude_inlinks",
+  exclude_outlinks: "exclude_outlinks",
+  exclude_frontmatter_blocks: "exclude_frontmatter_blocks"
+};
+function build_connections_query_params(connections_list, opts = {}) {
+  const local_settings = opts.connections_settings ?? {};
+  const params = {};
+  for (const [query_key, setting_key] of Object.entries(query_setting_keys)) {
+    const value = opts[query_key] ?? local_settings[setting_key];
+    if (value !== void 0) params[query_key] = value;
+  }
+  const score_algo_key = params.score_algo_key || connections_list.collection.score_algo_key;
+  const score_settings = opts.score_settings !== void 0 ? opts.score_settings : local_settings.actions?.[score_algo_key];
+  if (score_settings !== void 0) params.score_settings = score_settings;
+  if (opts.rank_query !== void 0) params.rank_query = opts.rank_query;
+  const filter = copy_connections_filter(opts.filter);
+  for (const [filter_key, setting_key] of [
+    ["key_includes_any", "include_filter"],
+    ["exclude_key_includes_any", "exclude_filter"]
+  ]) {
+    if (filter[filter_key] === void 0 && local_settings[setting_key] !== void 0) {
+      filter[filter_key] = parse_csv(local_settings[setting_key]);
+    }
+  }
+  for (const [filter_key, setting_key] of [
+    ["include", "frontmatter_filter_include"],
+    ["exclude", "frontmatter_filter_exclude"]
+  ]) {
+    if (filter.frontmatter?.[filter_key] === void 0 && local_settings[setting_key] !== void 0) {
+      filter.frontmatter ||= {};
+      filter.frontmatter[filter_key] = parse_frontmatter_filter_lines(local_settings[setting_key]);
+    }
+  }
+  if (opts.filter !== void 0 || Object.keys(filter).length) params.filter = filter;
+  return params;
+}
+function parse_csv(value = "") {
+  return String(value || "").split(",").map((part) => part.trim()).filter(Boolean);
+}
+
+// src/utils/get_visible_connections_results.js
+async function get_visible_connections_results(connections_list, params = {}, ranked_results) {
+  let query_params = ranked_results ? params : { ...params };
+  const results = ranked_results || await connections_list.get_results(query_params);
+  query_params = connections_list._result_params.get(results) || query_params;
+  const ranked_by_key = new Map(results.map((result) => {
+    const feedback = resolve_connection_feedback(connections_list.item, result.item);
+    return [
+      `${result.item.collection_key}:${result.item.key}`,
+      feedback.state === result.feedback.state ? result : { ...result, feedback }
+    ];
+  }));
+  const pins = connections_list.get_feedback_items(query_params, { states: ["pinned"] }).map(({ item, feedback }) => {
+    const ranked = ranked_by_key.get(`${item.collection_key}:${item.key}`);
+    return ranked || {
+      ...item.score(query_params),
+      item,
+      feedback,
+      connections_list
+    };
+  });
+  return [...pins, ...[...ranked_by_key.values()].filter((result) => result.feedback.state === "default")];
+}
+
+// src/utils/get_connections_empty_state_markdown.js
+function get_connections_empty_state_markdown(item) {
+  const is_short_source = item?.collection_key === "smart_sources" && !item.vec?.length && Number.isFinite(item.file?.stat?.size) && Number.isFinite(item.source_adapter?.size) && typeof item.source_adapter.should_embed === "undefined" && item.should_embed === false && Number.isFinite(item.size) && item.size <= (item.settings?.min_chars || 300);
+  return is_short_source ? "> [!warning] Note too short to embed\n> Add more text, then refresh Connections, or lower **Minimum length for sources** in Smart Environment settings." : "> [!info] No results found\n> Try using the refresh button, checking your Connections filters, and checking embedding status in Smart Environment.";
+}
+
+// src/components/connections_list.js
+async function build_html29(connections_list, opts = {}) {
+  return `<div><div class="connections-list sc-list" data-key="${connections_list.item.key}"></div></div>`;
+}
+async function render31(connections_list, opts = {}) {
+  const html = await build_html29.call(this, connections_list, opts);
+  const frag = this.create_doc_fragment(html);
+  const container = frag.querySelector(".connections-list");
+  post_process28.call(this, connections_list, container, opts).catch((err) => {
+    console.error(err);
+    this.empty(container);
+    const error_message = container.ownerDocument.createElement("p");
+    error_message.classList.add("sc-connections-error");
+    error_message.textContent = `Unable to load connections: ${typeof err?.message === "string" ? err.message : "Unknown error"}`;
+    container.appendChild(error_message);
+  });
+  return container;
+}
+async function post_process28(connections_list, container, opts = {}) {
+  container.dataset.key = connections_list.item.key;
+  opts.on_visible_results?.([]);
+  const query_params = build_connections_query_params(connections_list, opts);
+  const ranked_results = opts.results ?? await connections_list.get_results(query_params);
+  const results = await get_visible_connections_results(connections_list, query_params, ranked_results);
+  if (!results || !Array.isArray(results) || results.length === 0) {
+    const no_results = await this.render_markdown(get_connections_empty_state_markdown(connections_list.item), connections_list.item);
+    container.appendChild(no_results);
+    return container;
+  }
+  const smart_components = connections_list.env.smart_components;
+  const result_frags = await Promise.all(results.map((result) => {
+    return smart_components.render_component("connections_list_item_v3", result, { ...opts, visible_results: results });
+  }));
+  result_frags.forEach((result_frag) => container.appendChild(result_frag));
+  opts.on_visible_results?.(results);
+  return container;
+}
+var display_name12 = "List only";
 
 // src/components/connections-list-item/v3.js
-var import_obsidian53 = require("obsidian");
+var import_obsidian56 = require("obsidian");
 
 // src/components/connections-list-item/v3.css
 var v3_default = ".sc-result a.sc-result-file-title {\n  text-decoration: none;\n}\n\n.sc-result a.sc-result-file-title > small.sc-score {\n  display: inline-block;\n  width: auto;\n  height: 1.7em;\n  padding: 0 0.3em;\n  line-height: 1.7em;\n  text-align: center;\n  font-weight: 600;\n  font-size: var(--font-smallest);\n  color: var(--nav-item-color);\n  background: var(--background-modifier-hover);\n  border-radius: 6px;\n  margin-right: 0.2em;\n}\n\na.sc-result-file-title > small.sc-title {\n  font-weight: 500;\n  text-decoration: underline;\n}\n\na.sc-result-file-title > .sc-breadcrumb:not(.sc-title, .sc-score) {\n  font-style: italic;\n}\n\na.sc-result-file-title > small.sc-breadcrumb-separator {\n  color: color-mix(in srgb, var(--text-normal) 50%, transparent);\n}\n\n.sc-result.sc-result-hidden-by-feedback {\n  display: none;\n}\n\n.sc-result.sc-result-graph-focus {\n  outline: 2px solid color-mix(in srgb, var(--interactive-accent) 70%, transparent);\n  border-radius: var(--radius-s);\n  box-shadow:\n    0 0 0 1px color-mix(in srgb, var(--background-primary) 80%, transparent),\n    0 0 0.5rem color-mix(in srgb, var(--interactive-accent) 45%, transparent);\n  transition: outline 120ms ease, box-shadow 120ms ease;\n}\n\n\n/* hide separator if immediately preceded by score */\n.sc-result {\n  small.sc-score + .sc-breadcrumb-separator {\n    display: none;\n  }\n}";
 
+// src/utils/process_for_rendering.js
+function process_for_rendering(content) {
+  if (content.includes("```dataview")) content = content.replace(/```dataview/g, "```\\dataview");
+  if (content.includes("```smart-context")) content = content.replace(/```smart-context/g, "```\\smart-context");
+  if (content.includes("```smart-chatgpt")) content = content.replace(/```smart-chatgpt/g, "```\\smart-chatgpt");
+  if (content.includes("```smart-connections")) content = content.replace(/```smart-connections/g, "```\\smart-connections");
+  if (content.includes("![[")) content = content.replace(/!\[\[/g, "! [[");
+  return content;
+}
+
 // src/components/connections-list-item/v3.js
 var SC_RESULT_HIDDEN_CLASS = "sc-result-hidden-by-feedback";
-async function build_html29(result, params = {}) {
+async function build_html30(result, params = {}) {
   const item = result.item;
   const env = item.env;
   const score = result.score;
   const score_display = result.score_display ?? score;
   const connections_settings = params.connections_settings ?? env.connections_lists.settings;
-  const component_settings = connections_settings.components?.connections_list_item_v3 || {};
+  const component_settings = {
+    ...env.connections_lists.settings.components?.connections_list_item_v3,
+    ...connections_settings.components?.connections_list_item_v3
+  };
   const header_html = get_result_header_html(score_display, item, component_settings);
-  const all_expanded = connections_settings.expanded_view;
+  const all_expanded = connections_settings.expanded_view ?? env.connections_lists.settings.expanded_view;
   return `<div class="temp-container">
     <div
       class="sc-result ${all_expanded ? "" : "sc-collapsed"}"
@@ -36443,32 +38916,35 @@ async function build_html29(result, params = {}) {
     </div>
   </div>`;
 }
-async function render31(result_scope, params = {}) {
+async function render32(result_scope, params = {}) {
   this.apply_style_sheet(v3_default);
-  let html = await build_html29.call(this, result_scope, params);
+  let html = await build_html30.call(this, result_scope, params);
   const frag = this.create_doc_fragment(html);
   const container = frag.querySelector(".sc-result");
-  post_process28.call(this, result_scope, container, params);
+  post_process29.call(this, result_scope, container, params);
   return container;
 }
-async function post_process28(result_scope, container, params = {}) {
+async function post_process29(result_scope, container, params = {}) {
   const { item } = result_scope;
   const env = item.env;
   const plugin = env.smart_connections_plugin;
   const app2 = plugin.app;
   const connections_settings = params.connections_settings ?? env.connections_lists.settings;
-  const component_settings = connections_settings.components?.connections_list_item_v3 || {};
+  const component_settings = {
+    ...env.connections_lists.settings.components?.connections_list_item_v3,
+    ...connections_settings.components?.connections_list_item_v3
+  };
   const should_render_markdown = component_settings?.render_markdown ?? true;
   if (!should_render_markdown) container.classList.add("sc-result-plaintext");
   const source_item = result_scope.connections_list?.item;
   const prefixed_key = build_prefixed_connection_key(item.collection_key, item.key);
   container.dataset.prefixedKey = prefixed_key;
-  const connection_state = source_item?.data?.connections;
-  if (is_connection_hidden(connection_state, prefixed_key)) {
+  const feedback = result_scope.feedback || resolve_connection_feedback(source_item, item);
+  if (feedback.state === "hidden") {
     container.classList.add(SC_RESULT_HIDDEN_CLASS);
     container.dataset.hidden = "true";
   }
-  if (is_connection_pinned(connection_state, prefixed_key)) {
+  if (feedback.state === "pinned") {
     container.classList.add("sc-result-pinned");
     container.dataset.pinned = "true";
   }
@@ -36503,7 +38979,9 @@ ${await entity.read()}`;
       return mutation.attributeName === "class" && mutation.oldValue?.includes("sc-collapsed") !== target.classList.contains("sc-collapsed");
     });
     if (has_expansion_change && !mutations[0].target.classList.contains("sc-collapsed")) {
-      render_result(mutations[0].target);
+      render_result(mutations[0].target).catch((err) => {
+        console.error("[Smart Connections] Result preview render failed", err);
+      });
     }
   });
   observer.observe(container, {
@@ -36517,11 +38995,10 @@ ${await entity.read()}`;
     if (!source_item) return;
     source_item.data.connections ||= {};
     const connections_list = result_scope.connections_list;
-    const raw_results = Array.isArray(connections_list?.results) ? connections_list.results : [];
-    const visible_results = filter_hidden_results(raw_results, source_item.data.connections);
+    const visible_results = filter_hidden_results(params.visible_results || [], source_item);
     const list_container = container.closest(".connections-list") || container;
     const target_name = get_item_display_name3(item, component_settings) || item.key;
-    const menu = new import_obsidian53.Menu(app2);
+    const menu = new import_obsidian56.Menu(app2);
     env.build_menu?.("connections:list_item_menu", menu, connections_list, {
       container,
       prefixed_key,
@@ -36531,6 +39008,7 @@ ${await entity.read()}`;
     menu.addSeparator();
     env.build_menu?.("connections:list_menu", menu, connections_list, {
       container: list_container,
+      footer: params.footer,
       connections_settings,
       visible_results,
       render_connections: params.render_connections
@@ -36538,7 +39016,9 @@ ${await entity.read()}`;
     menu.showAtMouseEvent(event);
   });
   if (!container.classList.contains("sc-collapsed")) {
-    render_result(container);
+    render_result(container).catch((err) => {
+      console.error("[Smart Connections] Result preview render failed", err);
+    });
   }
   return container;
 }
@@ -36570,19 +39050,14 @@ function should_render_embed(entity) {
   if (entity.is_media) return true;
   return false;
 }
-function process_for_rendering(content) {
-  if (content.includes("```dataview")) content = content.replace(/```dataview/g, "```\\dataview");
-  if (content.includes("```smart-context")) content = content.replace(/```smart-context/g, "```\\smart-context");
-  if (content.includes("```smart-chatgpt")) content = content.replace(/```smart-chatgpt/g, "```\\smart-chatgpt");
-  if (content.includes("![[")) content = content.replace(/!\[\[/g, "! [[");
-  return content;
-}
 function toggle_result(event) {
   event.preventDefault();
   event.stopPropagation();
   const _result_elm = event.target.closest(".sc-result");
   _result_elm.classList.toggle("sc-collapsed");
 }
+var display_name13 = "Classic";
+var description2 = "Compact results using the original Connections layout.";
 var settings_config11 = {
   "show_full_path": {
     name: "Show full path",
@@ -36592,82 +39067,74 @@ var settings_config11 = {
     group: "Connections list item"
   },
   "render_markdown": {
-    name: "Render markdown",
+    name: "Show formatted text",
     type: "toggle",
-    description: "Turn off to prevent rendering markdown and display connection results as plain text.",
+    description: "Show links, headings, bold text, and other formatting in connection results. Turn off to show plain text.",
     // default: true,
     group: "Connections list item"
   }
 };
 
-// src/components/connections-list/v3.js
-async function build_html30(connections_list, opts = {}) {
-  return `<div><div class="connections-list sc-list" data-key="${connections_list.item.key}"></div></div>`;
-}
-async function render32(connections_list, opts = {}) {
-  const html = await build_html30.call(this, connections_list, opts);
-  const frag = this.create_doc_fragment(html);
-  const container = frag.querySelector(".connections-list");
-  post_process29.call(this, connections_list, container, opts);
-  return container;
-}
-async function post_process29(connections_list, container, opts = {}) {
-  container.dataset.key = connections_list.item.key;
-  const results = await connections_list.get_results(opts);
-  if (!results || !Array.isArray(results) || results.length === 0) {
-    const no_results = this.create_doc_fragment(`<p class="sc-no-results">No results found.<br><em>Try using the refresh button. If that doesn't work, try running "Clear sources data" and then "Reload sources" in the Smart Environment settings.</em></p>`);
-    container.appendChild(no_results);
-    return container;
-  }
-  const smart_components = connections_list.env.smart_components;
-  const result_frags = await Promise.all(results.map((result) => {
-    return smart_components.render_component("connections_list_item_v3", result, { ...opts });
-  }));
-  result_frags.forEach((result_frag) => container.appendChild(result_frag));
-  return container;
-}
-var display_name10 = "List only";
-
-// src/components/connections-list/v4.js
+// src/components/connections_results.js
 async function build_html31(connections_list, opts = {}) {
-  return `<div>
-      <div class="connections-graph-container"></div>
-      <div class="connections-list sc-list" data-key="${connections_list.item.key}"></div>
+  return `<div class="connections-results">
+    <div class="connections-graph-container"></div>
+    <div class="connections-results-list"></div>
   </div>`;
 }
 async function render33(connections_list, opts = {}) {
   const html = await build_html31.call(this, connections_list, opts);
   const frag = this.create_doc_fragment(html);
   const container = frag.firstElementChild;
-  post_process30.call(this, connections_list, container, opts);
+  post_process30.call(this, connections_list, container, opts).catch((err) => {
+    console.error(err);
+    this.empty(container);
+    const error_message = container.ownerDocument.createElement("p");
+    error_message.classList.add("sc-connections-error");
+    error_message.textContent = `Unable to load connections: ${typeof err?.message === "string" ? err.message : "Unknown error"}`;
+    container.appendChild(error_message);
+  });
   return container;
 }
 async function post_process30(connections_list, container, opts = {}) {
   const env = connections_list.env;
   const graph_container = container.querySelector(".connections-graph-container");
-  const list_container = container.querySelector(".connections-list.sc-list");
-  container.dataset.key = connections_list.item.key;
-  const results = await connections_list.get_results(opts);
-  try {
-    const graph = await env.smart_components.render_component("connections_graph_v1", connections_list, { ...opts, results });
-    this.empty(graph_container);
-    graph_container.appendChild(graph);
-    register_graph_events(graph, list_container);
-  } catch (_err) {
-    this.empty(graph_container);
-    const error_message = this.create_doc_fragment(`<p class="sc-graph-error">Unable to load graph visualization: ${typeof _err?.message === "string" ? _err.message : "Unknown error"}</p>`);
-    graph_container.appendChild(error_message);
+  const list_container = container.querySelector(".connections-results-list");
+  const connections_settings = opts.connections_settings ?? connections_list.settings ?? {};
+  const query_params = build_connections_query_params(connections_list, opts);
+  const ranked_results = opts.results ?? await connections_list.get_results(query_params);
+  const list = await env.smart_components.render_component("connections_list", connections_list, {
+    ...opts,
+    ...query_params,
+    results: ranked_results
+  });
+  this.empty(list_container);
+  list_container.appendChild(list);
+  this.empty(graph_container);
+  const show_key = opts.footer ? "footer_show_connections_graph" : "show_connections_graph";
+  const graph_key = opts.footer ? "footer_connections_graph_component_key" : "connections_graph_component_key";
+  let requested_graph_key = opts.connections_graph_component_key ?? connections_settings[graph_key] ?? connections_list.settings?.[graph_key] ?? (opts.footer ? "none" : "connections_graph_v1");
+  const show_connections_graph = opts.show_connections_graph ?? connections_settings[show_key];
+  if (show_connections_graph === false) requested_graph_key = "none";
+  else if (show_connections_graph === true && requested_graph_key === "none") requested_graph_key = "connections_graph_v1";
+  if (requested_graph_key !== "none") {
+    const graph_component_key = env.config.components?.[requested_graph_key] ? requested_graph_key : "connections_graph_v1";
+    try {
+      const graph = await env.smart_components.render_component(graph_component_key, connections_list, {
+        ...opts,
+        ...query_params,
+        results: ranked_results
+      });
+      graph_container.appendChild(graph);
+      register_graph_events(graph, list_container);
+    } catch (_err) {
+      this.empty(graph_container);
+      const error_message = graph_container.ownerDocument.createElement("p");
+      error_message.classList.add("sc-graph-error");
+      error_message.textContent = `Unable to load graph visualization: ${typeof _err?.message === "string" ? _err.message : "Unknown error"}`;
+      graph_container.appendChild(error_message);
+    }
   }
-  if (!results || !Array.isArray(results) || results.length === 0) {
-    const no_results = this.create_doc_fragment(`<p class="sc-no-results">No results found.<br><em>Try using the refresh button. If that doesn't work, try running "Clear sources data" and then "Reload sources" in the Smart Environment settings.</em></p>`);
-    list_container.appendChild(no_results);
-    return container;
-  }
-  const smart_components = connections_list.env.smart_components;
-  const result_frags = await Promise.all(results.map((result) => {
-    return smart_components.render_component("connections_list_item_v3", result, { ...opts });
-  }));
-  result_frags.forEach((result_frag) => list_container.appendChild(result_frag));
   return container;
 }
 var GRAPH_FOCUS_CLASS = "sc-result-graph-focus";
@@ -36694,12 +39161,10 @@ function find_result_element(list_container, detail = {}) {
     return node.dataset.collection === collection_key && node.dataset.key === item_key;
   }) || null;
 }
-var display_name11 = "Version 4.0 (Graph + List)";
-var settings_config12 = {};
 
 // node_modules/obsidian-smart-env/src/modals/story.js
-var import_obsidian54 = require("obsidian");
-var StoryModal = class _StoryModal extends import_obsidian54.Modal {
+var import_obsidian57 = require("obsidian");
+var StoryModal = class _StoryModal extends import_obsidian57.Modal {
   constructor(plugin, { title, url }) {
     super(plugin.app);
     this.plugin = plugin;
@@ -36721,7 +39186,7 @@ var StoryModal = class _StoryModal extends import_obsidian54.Modal {
     container.style.display = "flex";
     container.style.flexDirection = "column";
     container.style.height = "100%";
-    if (import_obsidian54.Platform.isMobile) {
+    if (import_obsidian57.Platform.isMobile) {
       const btn = container.createEl("button", { text: "Open in browser" });
       btn.addEventListener("click", () => {
         window.open(this.url, "_external");
@@ -36749,7 +39214,7 @@ var StoryModal = class _StoryModal extends import_obsidian54.Modal {
 };
 
 // src/components/connections-settings/header.js
-var import_obsidian55 = require("obsidian");
+var import_obsidian58 = require("obsidian");
 async function build_html32(scope_plugin) {
   return `
     <div>
@@ -36825,7 +39290,7 @@ async function post_process31(scope_plugin, frag) {
   }
   return frag;
 }
-var ScProSupportModal = class extends import_obsidian55.Modal {
+var ScProSupportModal = class extends import_obsidian58.Modal {
   open() {
     super.open();
     this.titleEl.setText("Need help and support?");
@@ -36848,7 +39313,1178 @@ var ScProSupportModal = class extends import_obsidian55.Modal {
 };
 
 // src/components/connections-settings/lookup_callout.js
-var import_obsidian56 = require("obsidian");
+var import_obsidian59 = require("obsidian");
+
+// node_modules/smart-events/adapters/_adapter.js
+var WILDCARD_KEY2 = "*";
+var SmartEventsAdapter2 = class {
+  constructor(instance) {
+    this.instance = instance;
+    this.handlers = /* @__PURE__ */ Object.create(null);
+  }
+  /**
+   * Register an event handler.
+   * When event_key is '*', the handler subscribes to all events.
+   * Handlers receive (event, event_key).
+   * @param {string} event_key
+   * @param {Function} event_callback
+   */
+  on(event_key, event_callback) {
+  }
+  /**
+   * Register a one-time handler.
+   * When event_key is '*', the handler fires once on the next emitted event of any key.
+   * Handlers receive (event, event_key).
+   * @param {string} event_key
+   * @param {Function} event_callback
+   */
+  once(event_key, event_callback) {
+  }
+  /**
+   * Remove an event handler.
+   * When event_key is '*', removes from the wildcard list only.
+   * @param {string} event_key
+   * @param {Function} event_callback
+   */
+  off(event_key, event_callback) {
+  }
+  /**
+   * Emit an event.
+   * event_key must not be '*'.
+   * @param {string} event_key
+   * @param {Object} event
+   */
+  emit(event_key, event) {
+  }
+};
+
+// node_modules/smart-events/adapters/default.js
+var DefaultEventsAdapter2 = class extends SmartEventsAdapter2 {
+  constructor(instance) {
+    super(instance);
+    this._next_id = 1;
+  }
+  on(event_key, event_callback = () => {
+  }) {
+    const key = event_key === WILDCARD_KEY2 ? WILDCARD_KEY2 : event_key;
+    const list = this.handlers[key] || (this.handlers[key] = []);
+    const entry = { id: this._next_id++, cb: event_callback };
+    list.push(entry);
+    return () => this.off_entry(key, entry.id);
+  }
+  once(event_key, event_callback = () => {
+  }) {
+    const key = event_key === WILDCARD_KEY2 ? WILDCARD_KEY2 : event_key;
+    const list = this.handlers[key] || (this.handlers[key] = []);
+    const entry = { id: this._next_id++, cb: null };
+    const wrapper = (event, emitted_key) => {
+      this.off_entry(key, entry.id);
+      event_callback(event, emitted_key);
+    };
+    entry.cb = wrapper;
+    list.push(entry);
+    return () => this.off_entry(key, entry.id);
+  }
+  /**
+   * Public removal by function reference.
+   * Removes a single matching registration for the given function.
+   * Preference is to remove the most-recent registration (LIFO) when duplicates exist.
+   */
+  off(event_key, event_callback) {
+    const list = this.handlers[event_key];
+    if (!list || !event_callback) return;
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].cb === event_callback) {
+        list.splice(i, 1);
+        break;
+      }
+    }
+  }
+  /**
+   * Internal precise removal by entry id.
+   * Used by unsubscribe closures returned from on/once.
+   */
+  off_entry(event_key, entry_id) {
+    const list = this.handlers[event_key];
+    if (!list) return;
+    const idx = list.findIndex((e) => e.id === entry_id);
+    if (idx !== -1) list.splice(idx, 1);
+  }
+  emit(event_key, event = {}) {
+    if (event_key === WILDCARD_KEY2) {
+      throw new Error('emit("*") is not allowed; "*" is reserved for wildcard listeners.');
+    }
+    const specific_list = this.handlers[event_key];
+    const wildcard_list = this.handlers[WILDCARD_KEY2];
+    if (!specific_list && !wildcard_list) return;
+    const call_specific = specific_list ? [...specific_list] : [];
+    const call_wildcard = wildcard_list ? [...wildcard_list] : [];
+    for (let i = 0; i < call_specific.length; i++) {
+      call_specific[i].cb(event, event_key);
+    }
+    for (let i = 0; i < call_wildcard.length; i++) {
+      call_wildcard[i].cb(event, event_key);
+    }
+  }
+};
+
+// node_modules/smart-events/smart_events.js
+var SmartEvents2 = class _SmartEvents {
+  constructor(env, opts = {}) {
+    env.create_env_getter(this);
+    this.opts = opts;
+  }
+  static create(env, opts = {}) {
+    const smart_events = new _SmartEvents(env, opts);
+    if (!Object.getOwnPropertyDescriptor(env, "events")) {
+      Object.defineProperty(env, "events", { get: () => smart_events });
+    }
+    return smart_events;
+  }
+  get adapter() {
+    if (!this._adapter) {
+      this._adapter = this.opts.adapter_class ? new this.opts.adapter_class(this) : new DefaultEventsAdapter2(this);
+    }
+    return this._adapter;
+  }
+  on(event_key, event_callback = (event) => {
+  }) {
+    return this.adapter.on(event_key, event_callback);
+  }
+  once(event_key, event_callback = (event) => {
+  }) {
+    return this.adapter.once(event_key, event_callback);
+  }
+  off(event_key, event_callback = (event) => {
+  }) {
+    return this.adapter.off(event_key, event_callback);
+  }
+  /**
+   * Emit an event.
+   * @param {string} event_key
+   * @param {Record<string, unknown>} [event]
+   * @returns {void}
+   */
+  emit(event_key, event = {}) {
+    const payload = { ...event };
+    if (payload.at === void 0) {
+      payload.at = Date.now();
+    }
+    Object.freeze(payload);
+    return this.adapter.emit(event_key, payload);
+  }
+};
+
+// node_modules/smart-settings/smart_settings.js
+var SmartSettings2 = class _SmartSettings {
+  /**
+   * Creates an instance of SmartEnvSettings.
+   * @param {Object} main - The main object to contain the instance (smart_settings) and getter (settings)
+   * @param {Object} [opts={}] - Configuration options.
+   */
+  constructor(main, opts = {}) {
+    this.main = main;
+    this.opts = opts;
+    this._fs = null;
+    this._settings = {};
+    this._saved = false;
+    this.save_timeout = null;
+    this.save_delay_ms = typeof opts.save_delay_ms === "number" ? opts.save_delay_ms : 1e3;
+  }
+  /**
+   * Fill missing settings without sharing mutable defaults. An existing list,
+   * including an empty one, is a complete user setting.
+   */
+  static apply_defaults(settings, defaults) {
+    for (const [key, value] of Object.entries(defaults || {})) {
+      if (!Object.hasOwn(settings, key)) settings[key] = snapshot_value2(value);
+      else if (is_record2(value) && is_record2(settings[key])) {
+        _SmartSettings.apply_defaults(settings[key], value);
+      }
+    }
+    return settings;
+  }
+  /**
+   * Apply defaults to the backing object without observing initialization as an edit.
+   * @param {Object} defaults
+   * @param {string} [group_key] Initialize a collection group on its first read.
+   */
+  apply_defaults(defaults, group_key) {
+    const target = group_key === void 0 ? this._settings : this._settings[group_key] ||= {};
+    _SmartSettings.apply_defaults(target, defaults);
+  }
+  /**
+   * Normalize one group synchronously during initialization without scheduling an edit.
+   * @param {string} group_key
+   * @param {(group: Object) => void} initialize
+   */
+  init_group(group_key, initialize) {
+    const group = this._settings[group_key];
+    if (!is_observable2(group) || Array.isArray(group)) this._settings[group_key] = {};
+    initialize(this._settings[group_key]);
+  }
+  static async create(main, opts = {}) {
+    const smart_settings = new this(main, opts);
+    await smart_settings.load();
+    main.smart_settings = smart_settings;
+    Object.defineProperty(main, "settings", {
+      get() {
+        return smart_settings.settings;
+      },
+      set(settings) {
+        smart_settings.settings = settings;
+      }
+    });
+    return smart_settings;
+  }
+  static create_sync(main, opts = {}) {
+    const smart_settings = new this(main, opts);
+    smart_settings.load_sync();
+    main.smart_settings = smart_settings;
+    Object.defineProperty(main, "settings", {
+      get() {
+        return smart_settings.settings;
+      },
+      set(settings) {
+        smart_settings.settings = settings;
+      }
+    });
+    return smart_settings;
+  }
+  /**
+   * Gets the current settings, wrapped with an observer to handle changes.
+   * @returns {Proxy} A proxy object that observes changes to the settings.
+   */
+  get settings() {
+    return observe_object2(this._settings, (change) => {
+      this.emit_settings_changed(change);
+      this.schedule_save();
+    });
+  }
+  /**
+   * Sets the current settings.
+   * @param {Object} settings - The new settings to apply.
+   */
+  set settings(settings) {
+    this._settings = settings;
+  }
+  schedule_save() {
+    if (this.save_timeout) clearTimeout(this.save_timeout);
+    this.save_timeout = setTimeout(() => {
+      this.save(this._settings);
+      this.save_timeout = null;
+    }, this.save_delay_ms);
+  }
+  emit_settings_changed(change) {
+    const events_bus = this.resolve_events_bus();
+    if (!events_bus?.emit) return;
+    events_bus.emit("settings:changed", build_settings_changed_event2(change));
+  }
+  resolve_events_bus() {
+    if (this.opts.events) return this.opts.events;
+    if (typeof this.opts.emit === "function") {
+      return { emit: this.opts.emit };
+    }
+    if (this.main?.events) return this.main.events;
+    if (this.main?.env?.events) return this.main.env.events;
+    return null;
+  }
+  async save(settings = this._settings) {
+    if (typeof this.opts.save === "function") await this.opts.save(settings);
+    else await this.main.save_settings(settings);
+  }
+  async load() {
+    if (typeof this.opts.load === "function") this._settings = await this.opts.load();
+    else this._settings = await this.main.load_settings();
+  }
+  load_sync() {
+    if (typeof this.opts.load === "function") this._settings = this.opts.load();
+    else this._settings = this.main.load_settings();
+  }
+};
+function observe_object2(obj, on_change) {
+  const proxy_cache = /* @__PURE__ */ new WeakMap();
+  const proxy_targets = /* @__PURE__ */ new WeakMap();
+  const wrap_value = (value, path) => {
+    if (!is_observable2(value)) return value;
+    if (proxy_targets.has(value)) return value;
+    if (proxy_cache.has(value)) return proxy_cache.get(value);
+    const proxy = create_proxy(value, path);
+    proxy_cache.set(value, proxy);
+    proxy_targets.set(proxy, value);
+    return proxy;
+  };
+  const create_proxy = (target, path) => new Proxy(target, {
+    set(target2, property, value) {
+      const property_path = [...path, property];
+      const previous_snapshot = snapshot_value2(target2[property]);
+      const next_snapshot = snapshot_value2(value);
+      target2[property] = proxy_targets.get(value) ?? value;
+      if (has_changed2(previous_snapshot, next_snapshot)) {
+        on_change({
+          type: "set",
+          path: property_path,
+          value: next_snapshot,
+          previous_value: previous_snapshot
+        });
+      }
+      return true;
+    },
+    get(target2, property) {
+      const result = target2[property];
+      return wrap_value(result, [...path, property]);
+    },
+    deleteProperty(target2, property) {
+      if (!Object.prototype.hasOwnProperty.call(target2, property)) {
+        return true;
+      }
+      const property_path = [...path, property];
+      const previous_snapshot = snapshot_value2(target2[property]);
+      delete target2[property];
+      on_change({
+        type: "delete",
+        path: property_path,
+        previous_value: previous_snapshot
+      });
+      return true;
+    }
+  });
+  return wrap_value(obj, []);
+}
+function build_settings_changed_event2(change) {
+  const path = Array.isArray(change.path) ? change.path : [];
+  return {
+    type: change.type,
+    path,
+    path_string: path.join("."),
+    value: change.value,
+    previous_value: change.previous_value
+  };
+}
+function snapshot_value2(value) {
+  if (!is_observable2(value)) {
+    return value;
+  }
+  if (typeof structuredClone === "function") {
+    try {
+      return structuredClone(value);
+    } catch (error) {
+    }
+  }
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch (error) {
+    return value;
+  }
+}
+function has_changed2(previous_snapshot, next_snapshot) {
+  return serialize_value2(previous_snapshot) !== serialize_value2(next_snapshot);
+}
+function serialize_value2(value) {
+  if (value === void 0) return "undefined";
+  if (Number.isNaN(value)) return "number:NaN";
+  if (value === Infinity) return "number:Infinity";
+  if (value === -Infinity) return "number:-Infinity";
+  if (!is_observable2(value)) {
+    return `${typeof value}:${String(value)}`;
+  }
+  try {
+    return `object:${JSON.stringify(value)}`;
+  } catch (error) {
+    return `object:${String(value)}`;
+  }
+}
+function is_record2(value) {
+  return is_observable2(value) && Object.getPrototypeOf(value) === Object.prototype;
+}
+function is_observable2(value) {
+  return typeof value === "object" && value !== null;
+}
+
+// node_modules/smart-sources/utils/exclusions.js
+function normalize_exclusion_list2(exclusions = []) {
+  const values = Array.isArray(exclusions) ? exclusions : (exclusions || "").split(",");
+  return [...new Set(
+    values.map((value) => value.trim()).filter((value) => value && !/^[/*\\]+$/.test(value))
+  )];
+}
+
+// node_modules/smart-environment/utils/normalize_opts.js
+function is_legacy_component_collection2(key, definition) {
+  return camel_case_to_snake_case2(key) === "smart_components" || definition?.collection_key === "smart_components" || definition?.class?.collection_key === "smart_components";
+}
+function normalize_opts2(opts) {
+  if (!opts.collections) opts.collections = {};
+  if (!opts.modules) opts.modules = {};
+  if (!opts.items) opts.items = {};
+  for (const [key, entry] of Object.entries(opts.components || {})) {
+    if (typeof entry !== "function") continue;
+    opts.components[key] = { ...entry, render: entry };
+    if (entry.version !== void 0) opts.components[key].version = entry.version;
+  }
+  Object.entries(opts.collections).forEach(([key, val]) => {
+    if (is_legacy_component_collection2(key, val)) {
+      delete opts.collections[key];
+      return;
+    }
+    if (typeof val === "function") {
+      opts.collections[key] = { class: val };
+    }
+    const new_key = camel_case_to_snake_case2(key);
+    if (new_key !== key) {
+      opts.collections[new_key] = opts.collections[key];
+      delete opts.collections[key];
+    }
+    if (!opts.collections[new_key].collection_key) opts.collections[new_key].collection_key = new_key;
+    if (val.item_type) {
+      const item_config_key = val.item_type.key || camel_case_to_snake_case2(val.item_type.name);
+      opts.items[item_config_key] = {
+        class: val.item_type,
+        ...val.item_type.version ? { version: val.item_type.version } : {},
+        // include version if defined on the class itself
+        // if already exists
+        ...opts.items[item_config_key] || {}
+        // preserve existing item config (e.g. actions) if already defined
+      };
+    }
+  });
+  Object.entries(opts.modules).forEach(([key, val]) => {
+    if (typeof val === "function") {
+      opts.modules[key] = { class: val };
+    }
+    const new_key = camel_case_to_snake_case2(key);
+    if (new_key !== key) {
+      opts.modules[new_key] = opts.modules[key];
+      delete opts.modules[key];
+    }
+  });
+  for (const key of Object.keys(opts.items)) {
+    if (camel_case_to_snake_case2(key) === "smart_component") delete opts.items[key];
+  }
+  return opts;
+}
+
+// node_modules/smart-environment/utils/deep_clone_config.js
+function is_plain_object8(value) {
+  if (!value || typeof value !== "object") return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+function deep_clone_config2(input) {
+  if (Array.isArray(input)) {
+    return input.map((item) => deep_clone_config2(item));
+  }
+  if (is_plain_object8(input)) {
+    const output = {};
+    for (const [k, v] of Object.entries(input)) {
+      output[k] = deep_clone_config2(v);
+    }
+    return output;
+  }
+  return input;
+}
+
+// node_modules/smart-environment/utils/is_plain_object.js
+function is_plain_object9(o) {
+  if (o === null) return false;
+  if (typeof o !== "object") return false;
+  if (Array.isArray(o)) return false;
+  if (o instanceof Function) return false;
+  if (o instanceof Date) return false;
+  return Object.getPrototypeOf(o) === Object.prototype;
+}
+
+// node_modules/smart-environment/utils/deep_merge_no_overwrite.js
+function deep_merge_no_overwrite2(target, source, path = []) {
+  if (!is_plain_object9(target) || !is_plain_object9(source)) {
+    return target;
+  }
+  if (path.includes(source)) {
+    return target;
+  }
+  path.push(source);
+  for (const key of Object.keys(source)) {
+    if (!Object.prototype.hasOwnProperty.call(source, key)) {
+      continue;
+    }
+    const val = source[key];
+    if (Array.isArray(target[key]) && Array.isArray(val)) {
+      for (const item of val) {
+        if (typeof item === "function") {
+          const item_name = item.name;
+          const has_same_fn = target[key].some(
+            (el) => typeof el === "function" && el.name === item_name
+          );
+          if (!has_same_fn) {
+            target[key].push(item);
+          }
+        } else if (item === null || ["string", "number", "boolean", "undefined"].includes(typeof item)) {
+          if (!target[key].includes(item)) {
+            target[key].push(item);
+          }
+        } else {
+          target[key].push(item);
+        }
+      }
+    } else if (is_plain_object9(val)) {
+      if (!is_plain_object9(target[key])) {
+        target[key] = {};
+      }
+      deep_merge_no_overwrite2(target[key], val, [...path]);
+    } else if (!Object.prototype.hasOwnProperty.call(target, key)) {
+      target[key] = val;
+    }
+  }
+  return target;
+}
+
+// node_modules/smart-environment/utils/merge_env_config.js
+var CONFIG_RECORD_ENV_VERSION_KEY2 = "__smart_env_version";
+var ATOMIC_ACTION_FIELDS2 = /* @__PURE__ */ new Set([
+  "tool",
+  "action_scope",
+  "input_schema",
+  "output_schema"
+]);
+function merge_env_config2(target, incoming) {
+  const CUR_VER = target.version;
+  const NEW_VER = incoming.version;
+  for (const [key, value] of Object.entries(incoming)) {
+    if (key === "version") {
+      if (!Object.prototype.hasOwnProperty.call(target, "version") || compare_versions2(value, target.version) > 0) {
+        target.version = value;
+      }
+      continue;
+    }
+    if (key === "collections" && value && typeof value === "object") {
+      if (!target.collections) target.collections = {};
+      for (const [col_key, col_def] of Object.entries(value)) {
+        const existing_def = target.collections[col_key];
+        if (!existing_def) {
+          target.collections[col_key] = { ...col_def };
+          set_config_record_env_version2(target.collections[col_key], NEW_VER);
+          continue;
+        }
+        const new_version_raw = get_config_record_version2(col_def);
+        const cur_version_raw = get_config_record_version2(existing_def);
+        const cmp = compare_config_record_versions2(
+          new_version_raw,
+          cur_version_raw,
+          NEW_VER,
+          get_config_record_env_version2(existing_def, CUR_VER)
+        );
+        if (cmp > 0) {
+          const replaced = { ...col_def };
+          deep_merge_no_overwrite2(replaced, existing_def);
+          set_config_record_env_version2(replaced, NEW_VER);
+          target.collections[col_key] = replaced;
+        } else {
+          deep_merge_no_overwrite2(existing_def, col_def);
+        }
+      }
+      continue;
+    }
+    if (["actions", "collections", "components", "modules", "items", "modals"].includes(key) && value && typeof value === "object") {
+      if (!target[key]) target[key] = {};
+      for (const [comp_key, comp_def] of Object.entries(value)) {
+        if (!target[key][comp_key]) {
+          if (typeof comp_def === "function") {
+            const comp_version = get_config_record_version2(comp_def);
+            target[key][comp_key] = {
+              ...key === "components" ? { ...comp_def, render: comp_def } : { class: comp_def },
+              ...comp_version !== void 0 ? { version: comp_version } : {}
+            };
+            set_config_record_env_version2(target[key][comp_key], NEW_VER);
+            continue;
+          }
+          target[key][comp_key] = { ...comp_def };
+          set_config_record_env_version2(target[key][comp_key], NEW_VER);
+          continue;
+        }
+        const target_comp = target[key][comp_key];
+        const incoming_ver = get_config_record_version2(comp_def);
+        const target_ver = get_config_record_version2(target_comp);
+        const cmp = compare_config_record_versions2(
+          incoming_ver,
+          target_ver,
+          NEW_VER,
+          get_config_record_env_version2(target_comp, CUR_VER)
+        );
+        if (cmp > 0) {
+          if (key === "actions") {
+            const replaced = { ...comp_def };
+            merge_action_record_no_overwrite2(replaced, target_comp);
+            target[key][comp_key] = replaced;
+          } else {
+            target[key][comp_key] = comp_def;
+          }
+          set_config_record_version2(target[key][comp_key], incoming_ver);
+          set_config_record_env_version2(target[key][comp_key], NEW_VER);
+        } else {
+          if (key === "actions") {
+            merge_action_record_no_overwrite2(target_comp, comp_def);
+          } else {
+            deep_merge_no_overwrite2(target_comp, comp_def);
+          }
+        }
+      }
+      continue;
+    }
+    if (Array.isArray(value)) {
+      if (Array.isArray(target[key])) {
+        if (value.length > 0 && (typeof value[0] === "string" || typeof value[0] === "number" || typeof value[0] === "boolean")) {
+          target[key] = Array.from(/* @__PURE__ */ new Set([...target[key], ...value]));
+        } else {
+          target[key] = [...target[key], ...value];
+        }
+      } else {
+        if (value.length > 0 && (typeof value[0] === "string" || typeof value[0] === "number" || typeof value[0] === "boolean")) {
+          target[key] = Array.from(new Set(value));
+        } else {
+          target[key] = [...value];
+        }
+      }
+    } else if (value && typeof value === "object") {
+      if (!target[key]) target[key] = {};
+      deep_merge_no_overwrite2(target[key], value);
+    } else {
+      target[key] = value;
+    }
+  }
+  return target;
+}
+function merge_action_record_no_overwrite2(target, source, is_action_entry = true) {
+  if (!is_plain_object9(target) || !is_plain_object9(source)) {
+    return target;
+  }
+  for (const [key, value] of Object.entries(source)) {
+    if (!Object.prototype.hasOwnProperty.call(target, key)) {
+      target[key] = value;
+      continue;
+    }
+    if (is_action_entry && ATOMIC_ACTION_FIELDS2.has(key)) continue;
+    if (is_plain_object9(target[key]) && is_plain_object9(value)) {
+      merge_action_record_no_overwrite2(target[key], value, false);
+    }
+  }
+  return target;
+}
+function get_config_record_version2(record) {
+  if (!record) return void 0;
+  if (record.version !== void 0) return record.version;
+  return record?.class?.version;
+}
+function get_config_record_env_version2(record, fallback_version) {
+  return record?.[CONFIG_RECORD_ENV_VERSION_KEY2] ?? fallback_version;
+}
+function compare_config_record_versions2(new_record_version, cur_record_version, new_env_version, cur_env_version) {
+  const record_cmp = compare_versions2(new_record_version, cur_record_version);
+  if (record_cmp !== 0) return record_cmp;
+  return compare_versions2(new_env_version, cur_env_version);
+}
+function set_config_record_version2(record, version9) {
+  if (version9 === void 0) return;
+  if (!record || typeof record !== "object" && typeof record !== "function") return;
+  record.version = version9;
+}
+function set_config_record_env_version2(record, version9) {
+  if (version9 === void 0) return;
+  if (!record || typeof record !== "object" && typeof record !== "function") return;
+  Object.defineProperty(record, CONFIG_RECORD_ENV_VERSION_KEY2, {
+    value: version9,
+    enumerable: false,
+    configurable: true,
+    writable: true
+  });
+}
+
+// node_modules/smart-environment/package.json
+var package_default3 = {
+  name: "smart-environment",
+  author: "Brian Joseph Petro (\u{1F334} Brian)",
+  license: "MIT",
+  version: "2.4.2",
+  type: "module",
+  description: "Implements Smart Environment best practices.",
+  main: "index.js",
+  repository: {
+    type: "git",
+    url: "brianpetro/jsbrains"
+  },
+  bugs: {
+    url: "https://github.com/brianpetro/jsbrains/issues"
+  },
+  scripts: {
+    test: "npx ava --verbose"
+  },
+  homepage: "https://jsbrains.org",
+  dependencies: {
+    "smart-blocks": "*",
+    "smart-collections": "*",
+    "smart-embed-model": "*",
+    "smart-entities": "*",
+    "smart-events": "*",
+    "smart-file-system": "*",
+    "smart-http-request": "*",
+    "smart-model": "*",
+    "smart-notices": "*",
+    "smart-settings": "*",
+    "smart-sources": "*",
+    "smart-utils": "*",
+    "smart-view": "*"
+  }
+};
+
+// node_modules/smart-environment/smart_env.js
+var SmartEnv3 = class {
+  static version = package_default3.version;
+  scope_name = "smart_env";
+  constructor() {
+    this.state = "init";
+    this.smart_components = { render_component: this.render_component.bind(this) };
+    this.collections = {};
+    this._load_promise = null;
+  }
+  /** SmartEvents.create installs the event bus on this instance on first use. */
+  get events() {
+    return SmartEvents2.create(this, build_events_opts2(this.config.modules?.smart_events));
+  }
+  /** Publish only after a complete build. A failed read can be retried. */
+  get config() {
+    while (!this._config?.revision) {
+      const snapshot = this._config = {};
+      snapshot.value = this.build_config();
+      snapshot.revision = Symbol();
+    }
+    return this._config.value;
+  }
+  /** Standalone environments use the active main's configuration only. */
+  build_config() {
+    if (!this._env_config) return {};
+    const opts = deep_clone_config2(this._env_config);
+    opts.version = this.constructor.version;
+    return merge_env_config2({}, normalize_opts2(opts));
+  }
+  /** A scope can check its snapshot without reading or retaining the config. */
+  get config_revision() {
+    return this._config?.revision;
+  }
+  /** Call after editing configuration inputs or class versions in place. */
+  invalidate_config() {
+    this._config = null;
+    this._smart_view = null;
+  }
+  /**
+   * Serializes all collection data in the environment into a plain object.
+   * @returns {object}
+   */
+  to_json() {
+    return Object.fromEntries(
+      Object.entries(this).filter(([, val]) => typeof val?.collection_key !== "undefined").map(([key, collection]) => [key, collection_to_plain2(collection)])
+    );
+  }
+  /**
+   * Bind an application to a fresh environment. Call load() to start I/O.
+   * @param {Object} main
+   * @param {Object} env_config
+   * @returns {Promise<SmartEnv>}
+   */
+  static async create(main, env_config) {
+    if (!main || typeof main !== "object") throw new TypeError("SmartEnv: Invalid main object provided");
+    if (!env_config) throw new Error("SmartEnv.create: 'env_config' parameter is required.");
+    const env = new this();
+    env._main = main;
+    env._env_config = env_config;
+    env.create_env_getter(main);
+    return env;
+  }
+  /** Standalone scopes stay attached to the instance that created them. */
+  create_env_getter(scope) {
+    Object.defineProperty(scope, "env", { configurable: true, get: () => this });
+  }
+  /** All callers share the full load, including asynchronous after_load work. */
+  load() {
+    if (this._load_promise) return this._load_promise;
+    if (this.state !== "init") return Promise.reject(new Error("Cannot load an inactive environment."));
+    this.state = "loading";
+    this._load_promise = Promise.resolve().then(async () => {
+      try {
+        if (this.state === "loading") await this.run_load();
+        if (this.state === "loading") await this.after_load();
+        if (this.state === "loading") await this.publish_loaded();
+        return this;
+      } catch (error) {
+        if (this.state !== "loading" && this.state !== "loaded") return this;
+        this.state = "load_error";
+        throw error;
+      }
+    });
+    return this._load_promise;
+  }
+  /** Share settings and collection construction without loading collection data. */
+  init() {
+    return this._init_promise ??= Promise.resolve().then(async () => {
+      await this.prepare_data_dir();
+      if (this.state !== "init" && this.state !== "loading") return;
+      if (!this.settings) await SmartSettings2.create(this);
+      const config = this.config;
+      apply_defaults2(this, config.default_settings);
+      if (this.state === "init" || this.state === "loading") await this.init_collections(config);
+    }).catch((error) => {
+      this._init_promise = null;
+      throw error;
+    });
+  }
+  /** Standalone source collections use this inventory during initialization. */
+  prepare_data_dir() {
+    return this.fs.load_files();
+  }
+  async run_load() {
+    await this.init();
+    if (this.state !== "loading") return;
+    await this.ready_to_load_collections();
+    await this.load_collections();
+    return this;
+  }
+  /** Required initialization that must complete before the environment is ready. */
+  async after_load() {
+  }
+  /** Publish readiness only after all required work succeeds. */
+  publish_loaded() {
+    this.state = "loaded";
+  }
+  /**
+   * Initializes collection classes if they have an 'init' function.
+   * @param {Object} [config=this.config]
+   */
+  async init_collections(config) {
+    if (!config) {
+      config = this.config;
+      apply_defaults2(this, config.default_settings);
+    }
+    for (const key of Object.keys(config.collections || {})) {
+      const collection_config = config.collections[key] || {};
+      if (is_legacy_component_collection2(key, collection_config)) continue;
+      const _class = collection_config.class;
+      const existing_collection = this[key];
+      if (this.collections[key] && existing_collection?.constructor === _class) continue;
+      const defaults = _class?.default_settings;
+      if (defaults) apply_defaults2(this, { [key]: defaults });
+      if (!_class || typeof _class.init !== "function") continue;
+      if (existing_collection && existing_collection.constructor !== _class) {
+        existing_collection.unload?.();
+        this[key] = null;
+        this.collections[key] = null;
+      }
+      await _class.init(this, { ...collection_config });
+      this.collections[key] = "init";
+    }
+  }
+  /**
+   * Hook/Override this method to wait for any conditions before loading collections.
+   */
+  async ready_to_load_collections() {
+  }
+  /**
+   * Loads any available collections, processing their load queues.
+   * @param {Object} [collections=this.collections] - Key-value map of collection states.
+   */
+  async load_collections(collections = this.collections) {
+    const collection_keys = Object.keys(collections || {}).filter((key) => collections[key] === "init").sort((a, b) => {
+      const order_a = this.config.collections?.[a]?.load_order || 0;
+      const order_b = this.config.collections?.[b]?.load_order || 0;
+      return order_a - order_b;
+    });
+    for (const key of collection_keys) {
+      const time_start = Date.now();
+      if (typeof this[key]?.process_load_queue === "function") {
+        await this[key].process_load_queue();
+        this[key].load_time_ms = Date.now() - time_start;
+        this.collections[key] = "loaded";
+        console.log(`Loaded ${this[key].collection_key} in ${this[key].load_time_ms}ms`);
+      }
+    }
+  }
+  /**
+   * Triggers a save event in all known collections.
+   */
+  save() {
+    for (const key of Object.keys(this.collections)) {
+      this[key].process_save_queue?.();
+    }
+  }
+  /**
+   * Initialize a module from the configured `this.opts.modules`.
+   * @param {string} module_key
+   * @param {object} opts
+   * @deprecated smart_env_config.modules is deprecated (2026-04-12)
+   * @returns {object|null} instance of the requested module or null if not found
+   */
+  init_module(module_key, opts = {}) {
+    const module_config = this.opts.modules[module_key];
+    if (!module_config) {
+      return console.warn(`SmartEnv: module ${module_key} not found`);
+    }
+    opts = {
+      ...{ ...module_config, class: null },
+      ...opts
+    };
+    return new module_config.class(opts);
+  }
+  /**
+   * @deprecated 2026-03-31
+   */
+  get notices() {
+    if (!this._notices) {
+      const SmartNoticesClass = this.config.modules.smart_notices.class;
+      this._notices = new SmartNoticesClass(this, {
+        adapter: this.config.modules.smart_notices.adapter
+      });
+    }
+    return this._notices;
+  }
+  /**
+   * Renders a named component using an optional scope and options.
+   * Also exposed as env.smart_components.render_component before initialization.
+   * @param {string} component_key
+   * @param {Object} scope
+   * @param {Object} [opts]
+   * @returns {Promise<HTMLElement|DocumentFragment>}
+   */
+  async render_component(component_key, scope, opts = {}) {
+    const components = this.config.components;
+    const render37 = scoped_render2(components, scope?.key, component_key) ?? component_render2(components, component_key) ?? component_render2(component_group2(components, "global"), component_key);
+    if (!render37) throw new Error(`SmartComponents: no component found for key ${component_key}`);
+    return render37.call(this.smart_view, scope, opts);
+  }
+  /**
+   * A built-in settings schema for this environment.
+   * @abstract
+   * @returns {Object}
+   */
+  get settings_config() {
+    return {};
+  }
+  get fs_module_config() {
+    return this.opts.modules.smart_fs;
+  }
+  get fs() {
+    if (!this.smart_fs) {
+      this.smart_fs = new this.fs_module_config.class(this, {
+        adapter: this.fs_module_config.adapter,
+        fs_path: this.opts.env_path || ""
+      });
+    }
+    return this.smart_fs;
+  }
+  get env_data_dir() {
+    return ".smart-env";
+  }
+  get data_fs() {
+    if (!this._fs) {
+      this._fs = new this.fs_module_config.class(this, {
+        adapter: this.fs_module_config.adapter,
+        fs_path: this.data_fs_path
+      });
+    }
+    return this._fs;
+  }
+  get data_fs_path() {
+    if (!this._data_fs_path) {
+      const env_path = this.opts.env_path || "";
+      this._data_fs_path = (env_path + (env_path ? env_path.includes("\\") ? "\\" : "/" : "") + this.env_data_dir).replace(/\\\\/g, "\\").replace(/\/\//g, "/");
+    }
+    return this._data_fs_path;
+  }
+  /**
+   * Saves the current settings to the file system.
+   * @param {Object|null} [settings=null] - Optional settings to override the current settings before saving.
+   * @returns {Promise<void>}
+   */
+  async save_settings(settings) {
+    this._saved = false;
+    if (!await this.data_fs.exists("")) {
+      await this.data_fs.mkdir("");
+    }
+    await this.data_fs.write("smart_env.json", JSON.stringify(settings, null, 2));
+    this._saved = true;
+  }
+  /**
+   * Loads settings from the file system, merging with any `default_settings`.
+   * Legacy exclusion strings stay intact for older clients; array settings use separate list keys.
+   * @returns {Promise<Object>} the loaded settings
+   */
+  async load_settings() {
+    let saved = {};
+    if (await this.data_fs.exists("smart_env.json")) {
+      saved = JSON.parse(await this.data_fs.read("smart_env.json"));
+      if (saved === null || typeof saved !== "object" || Array.isArray(saved)) {
+        throw new TypeError("smart_env.json must contain a settings object.");
+      }
+    } else if (!await this.data_fs.exists("")) {
+      await this.data_fs.mkdir("");
+    }
+    const settings = SmartSettings2.apply_defaults(saved, this.config.default_settings);
+    this._saved = true;
+    const smart_sources_settings = settings.smart_sources;
+    if (smart_sources_settings) {
+      if (Array.isArray(smart_sources_settings.file_exclusions)) {
+        const file_exclusions = normalize_exclusion_list2(
+          smart_sources_settings.file_exclusions_list ?? smart_sources_settings.file_exclusions
+        );
+        smart_sources_settings.file_exclusions_list = file_exclusions;
+        smart_sources_settings.file_exclusions = file_exclusions.filter((value) => !value.includes(",")).join(",");
+      }
+      if (Array.isArray(smart_sources_settings.folder_exclusions)) {
+        const folder_exclusions2 = normalize_exclusion_list2(
+          smart_sources_settings.folder_exclusions_list ?? smart_sources_settings.folder_exclusions
+        );
+        smart_sources_settings.folder_exclusions_list = folder_exclusions2;
+        smart_sources_settings.folder_exclusions = folder_exclusions2.filter((value) => !value.includes(",")).join(",");
+      }
+    }
+    return settings;
+  }
+  /**
+   * Refreshes file-system state if exclusions changed,
+   * then re-renders relevant settings UI
+   */
+  async update_exclusions() {
+    this.smart_sources._fs = null;
+    await this.smart_sources.init_fs();
+  }
+  /**
+   * Lazily share one SmartView across this environment's renderers.
+   * @returns {object}
+   */
+  get smart_view() {
+    if (!this._smart_view) {
+      this._smart_view = this.init_module("smart_view");
+    }
+    return this._smart_view;
+  }
+  /** @deprecated access `this.state` and `collection.state` directly instead */
+  get collections_loaded() {
+    return this.state === "loaded";
+  }
+  get main() {
+    return this._main;
+  }
+  /**
+   * @deprecated use component pattern instead
+   */
+  get ejs() {
+    return this.opts.ejs;
+  }
+  /**
+   * @deprecated use component pattern instead
+   */
+  get templates() {
+    return this.opts.templates;
+  }
+  /**
+   * @deprecated use component pattern instead
+   */
+  get views() {
+    return this.opts.views;
+  }
+  /**
+   * @deprecated use this.config instead
+   */
+  get opts() {
+    return this.config;
+  }
+  /**
+   * @deprecated Use this.main_class_name instead of this.plugin
+   */
+  get plugin() {
+    return this.main;
+  }
+};
+function component_render2(components, key) {
+  if (!components || !Object.hasOwn(components, key)) return;
+  const entry = components[key];
+  if (typeof entry === "function") return entry;
+  if (entry && Object.hasOwn(entry, "render") && typeof entry.render === "function") return entry.render;
+}
+function scoped_render2(components, scope_key, key) {
+  if (!components || typeof scope_key !== "string" || !scope_key) return;
+  const literal = component_render2(component_group2(components, scope_key), key);
+  if (literal || !scope_key.includes(".")) return literal;
+  for (const part of scope_key.split(".")) {
+    components = component_group2(components, part);
+    if (!components) return;
+  }
+  return component_render2(components, key);
+}
+function component_group2(components, key) {
+  if (!components || !Object.hasOwn(components, key)) return;
+  const group = components[key];
+  if (!group || typeof group !== "object") return;
+  if (!Object.hasOwn(group, "render")) return group;
+  if (typeof group.render === "object" && component_render2(group, "render")) return group;
+}
+function apply_defaults2(env, defaults) {
+  if (env.smart_settings?.apply_defaults) env.smart_settings.apply_defaults(defaults);
+  else SmartSettings2.apply_defaults(env.settings, defaults);
+}
+function collection_to_plain2(collection) {
+  return {
+    items: Object.fromEntries(
+      Object.entries(collection.items || {}).map(([key, item]) => [key, item.data])
+    )
+  };
+}
+function build_events_opts2(module_config) {
+  if (!module_config) return {};
+  if (typeof module_config === "function") {
+    return { adapter_class: module_config };
+  }
+  const adapter_class = module_config.adapter_class || module_config.adapter;
+  return adapter_class ? { adapter_class } : {};
+}
+
+// node_modules/smart-environment/utils/action_entry.js
+function get_scope_env2(scope) {
+  if (!scope || typeof scope !== "object") {
+    throw new TypeError("Action scope must be an object.");
+  }
+  const env = "env" in scope ? scope.env : scope;
+  if (!env || typeof env !== "object" || !env.config?.actions) {
+    throw new TypeError(
+      "Action scope must be a SmartEnv or expose one through scope.env."
+    );
+  }
+  return env;
+}
+function run_action_entry2(scope, action_key, params = {}, {
+  event_source
+} = {}) {
+  if (typeof action_key !== "string" || !action_key.trim()) {
+    throw new TypeError("Action key must be a non-empty string.");
+  }
+  if (!params || typeof params !== "object" || Array.isArray(params)) {
+    throw new TypeError("Action params must be an object.");
+  }
+  const env = get_scope_env2(scope);
+  const action_entry = env.config.actions[action_key];
+  if (!action_entry) {
+    throw new Error(`Action not found: ${action_key}`);
+  }
+  const scoped_action = scope.actions?.[action_key];
+  const action = typeof scoped_action === "function" ? scoped_action : typeof action_entry.action === "function" ? action_entry.action.bind(scope) : null;
+  if (!action) {
+    throw new Error(`Action is not callable: ${action_key}`);
+  }
+  const action_params = {
+    ...params,
+    ...event_source === void 0 ? {} : { event_source }
+  };
+  return action(action_params);
+}
+
+// src/components/connections-settings/lookup_callout.js
+var version5 = "3.1.8";
 function build_html33(plugin, opts = {}) {
   return `<div class="wrapper">
     <div id="footer-callout" data-callout-metadata="" data-callout-fold="" data-callout="info" class="callout" style="mix-blend-mode: unset;">
@@ -36873,96 +40509,37 @@ function render35(plugin, params = {}) {
 }
 function post_process32(plugin, container) {
   const icon_container = container.querySelector(".callout-icon");
-  (0, import_obsidian56.setIcon)(icon_container, "smart-lookup");
-  const has_lookup = plugin.app.plugins.enabledPlugins.has("smart-lookup");
+  (0, import_obsidian59.setIcon)(icon_container, "smart-lookup");
+  const can_open_settings = () => {
+    const lookup = plugin.app.plugins.plugins["smart-lookup"];
+    return plugin.app.plugins.enabledPlugins.has("smart-lookup") && lookup && lookup._loaded !== false && plugin.env.plugin_states?.["smart-lookup"] !== "deferred";
+  };
   const content_container = container.querySelector(".callout-content");
   const callout_text = content_container.querySelector("p");
   const callout_btn = content_container.querySelector("button");
-  if (has_lookup) {
+  if (can_open_settings()) {
     callout_text.textContent = "Lookup now has its own settings tab.";
     callout_btn.textContent = "Open lookup settings";
-    callout_btn.addEventListener("click", () => {
-      plugin.app.setting.openTabById("smart-lookup");
-    });
   } else {
-    callout_text.textContent = "Lookup is moving to a dedicated plugin. Please install to continue using lookup features and access lookup settings.";
-    callout_btn.textContent = "Install";
-    callout_btn.addEventListener("click", () => install_smart_lookup(plugin));
+    callout_text.textContent = "Install or enable Smart Lookup in the Smart Plugins Store.";
+    callout_btn.textContent = "Open Smart Plugins Store";
   }
-}
-async function install_smart_lookup(plugin) {
-  const app2 = plugin.app;
-  const env = plugin.env;
-  const adapter = app2.vault.adapter;
-  async function download_and_write(url, _path) {
-    try {
-      const resp = await (0, import_obsidian56.requestUrl)({
-        url,
-        method: "GET"
-      });
-      await adapter.write(_path, resp.text);
-      return true;
-    } catch (error) {
-      console.error(`Failed to download or write file from ${url} to ${_path}:`, error);
-      env.events.emit("plugin:install_failed", {
-        level: "error",
-        message: `Failed to download or write Smart Lookup file "${_path.split("/").slice(-1)[0]}" from "${url}"`,
-        event_source: "install_smart_lookup"
-      });
-      return false;
+  callout_btn.addEventListener("click", () => {
+    if (can_open_settings()) {
+      plugin.app.setting.openTabById("smart-lookup");
+      return;
     }
-  }
-  const { json: response } = await (0, import_obsidian56.requestUrl)({
-    url: "https://api.github.com/repos/brianpetro/smart-lookup-obsidian/releases/latest",
-    method: "GET",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    contentType: "application/json"
-  });
-  const assets = response.assets;
-  const main_asset = assets.find((asset) => asset.name === "main.js");
-  const manifest_asset = assets.find((asset) => asset.name === "manifest.json");
-  const styles_asset = assets.find((asset) => asset.name === "styles.css");
-  if (!main_asset || !manifest_asset || !styles_asset) {
-    env.events.emit("plugin:install_failed", {
-      level: "error",
-      message: "Failed to find necessary assets for Smart Lookup. Installation failed.",
-      event_source: "install_smart_lookup"
+    return run_action_entry2(plugin.env, "env_browse_smart_plugins", {}, {
+      event_source: "connections_settings_lookup_callout"
     });
-    return;
-  }
-  const main_url = main_asset.browser_download_url;
-  const manifest_url = manifest_asset.browser_download_url;
-  const styles_url = styles_asset.browser_download_url;
-  const plugin_folder = `${app2.vault.configDir}/plugins/smart-lookup`;
-  if (!await adapter.exists(plugin_folder)) {
-    await adapter.mkdir(plugin_folder);
-  }
-  const results = await Promise.all([
-    download_and_write(main_url, `${plugin_folder}/main.js`),
-    download_and_write(manifest_url, `${plugin_folder}/manifest.json`),
-    download_and_write(styles_url, `${plugin_folder}/styles.css`)
-  ]);
-  if (results.some((result) => result === false)) {
-    return;
-  }
-  await app2.plugins.loadManifests();
-  if (!app2.plugins.enabledPlugins.has("smart-lookup")) {
-    enable_plugin(app2, "smart-lookup");
-  }
-  env.events.emit("plugin:install_completed", {
-    level: "info",
-    message: "Smart Lookup installed.",
-    event_source: "install_smart_lookup"
   });
 }
 
 // src/components/connections-view/v3.css
-var v3_default2 = ".connections-view-early {\n  &.is-drag-over {\n    border-radius: var(--radius-s);\n    background: color-mix(in srgb, var(--interactive-accent) 6%, transparent);\n    box-shadow: inset 0 0 0 2px var(--interactive-accent);\n  }\n\n  .connections-top-bar {\n    display: flex;\n    gap: 0.5rem 1rem;\n\n    .connections-actions {\n      display: flex;\n      flex-direction: row;\n      flex-wrap: wrap;\n      flex: 0 0 auto;\n    }\n\n    .sc-context {\n      display: flex;\n      flex-direction: column;\n      margin: 0;\n      gap: 0.1rem;\n      width: auto;\n      flex: 1 1 auto;\n\n      .sc-context-line {\n        line-height: 1.1;\n      }\n\n      .sc-context-line--parent {\n        color: var(--text-muted);\n        font-size: 0.85em;\n      }\n\n      .sc-context-line--focus {\n        color: var(--text-normal);\n        font-size: 1.05em;\n        font-weight: 600;\n      }\n\n    }\n  }\n  .connections-list {\n    padding-top: 0.85rem;\n\n    > .sc-collapsed ul {\n      display: none;\n    }\n    > .sc-collapsed span svg {\n      transform: rotate(-90deg);\n    }\n    > .sc-result-pinned {\n      box-shadow: 0 0 0 1px var(--interactive-accent);\n      border-radius: var(--radius-s);\n      background-color: var(--background-modifier-hover);\n    }\n  }\n}";
+var v3_default2 = ".sc-connections-view-wrapper.sc-connections-view-empty {\n  height: 100%;\n\n  > .connections-view-early {\n    height: 100%;\n  }\n}\n\n.connections-view-early {\n  &.is-drag-over {\n    border-radius: var(--radius-s);\n    background: color-mix(in srgb, var(--interactive-accent) 6%, transparent);\n    box-shadow: inset 0 0 0 2px var(--interactive-accent);\n  }\n\n  .connections-top-bar {\n    display: flex;\n    gap: 0.5rem 1rem;\n\n    .connections-actions {\n      display: flex;\n      flex-direction: row;\n      flex-wrap: wrap;\n      flex: 0 0 auto;\n    }\n\n    .sc-context {\n      display: flex;\n      flex-direction: column;\n      margin: 0;\n      gap: 0.1rem;\n      width: auto;\n      flex: 1 1 auto;\n\n      .sc-context-line {\n        line-height: 1.1;\n      }\n\n      .sc-context-line--parent {\n        color: var(--text-muted);\n        font-size: 0.85em;\n      }\n\n      .sc-context-line--focus {\n        color: var(--text-normal);\n        font-size: 1.05em;\n        font-weight: 600;\n      }\n\n    }\n  }\n  .connections-list {\n    padding-top: 0.85rem;\n\n    > .sc-collapsed ul {\n      display: none;\n    }\n    > .sc-collapsed span svg {\n      transform: rotate(-90deg);\n    }\n    > .sc-result-pinned {\n      box-shadow: 0 0 0 1px var(--interactive-accent);\n      border-radius: var(--radius-s);\n      background-color: var(--background-modifier-hover);\n    }\n  }\n}";
 
 // src/components/connections-view/v3.js
-var import_obsidian57 = require("obsidian");
+var import_obsidian60 = require("obsidian");
 
 // src/utils/context_lines.js
 var BLOCK_SEPARATOR = "#";
@@ -37372,7 +40949,8 @@ async function build_html34(view, opts = {}) {
       ${this.get_icon_html(btn.icon)}
     </button>
   `).join("");
-  const html = `<div><div class="connections-view connections-item-view sc-connections-view connections-view-early">
+  const empty_state_class = opts.connections_item ? "" : " sc-connections-view-empty";
+  const html = `<div class="sc-connections-view-wrapper${empty_state_class}"><div class="connections-view connections-item-view sc-connections-view connections-view-early">
     <div class="sc-top-bar connections-top-bar">
       <div class="connections-actions">
         ${top_bar_buttons}
@@ -37402,27 +40980,26 @@ async function render36(view, opts = {}) {
   return frag;
 }
 async function post_process33(view, container, opts = {}) {
+  if (opts.render_id !== void 0 && opts.render_id !== view.render_id) return container;
   const list_container = container.querySelector(".connections-list-container");
   const sc_top_bar_context = container.querySelector(".sc-top-bar .sc-context");
   const env = view.env;
   let connections_item = opts.connections_item;
-  if (!connections_item) {
-    list_container.textContent = "No source item detected for current active view.";
-    return container;
-  }
-  let connections_list = connections_item.connections || env.connections_lists.new_item(connections_item);
+  let connections_list = connections_item ? connections_item.connections || env.connections_lists.new_item(connections_item) : null;
+  container.classList.remove("is-drag-over");
   const connections_settings = opts.connections_settings ?? connections_list?.settings;
   record_connections_target_history(view, connections_item);
-  container._connections_menu_state = {
+  const menu_state = container._connections_menu_state = {
     view,
     container,
     connections_list,
-    connections_settings
+    connections_settings,
+    visible_results: []
   };
   if (!container._has_listeners) {
     container._has_listeners = true;
     const pause_button = container.querySelector('[data-action="toggle-pause"]');
-    pause_button?.addEventListener("click", async () => {
+    const on_toggle_pause = async () => {
       const state = container._connections_menu_state;
       const action = env.config?.actions?.connections_list_toggle_paused?.action;
       if (typeof action === "function") {
@@ -37430,10 +41007,11 @@ async function post_process33(view, container, opts = {}) {
           event_source: "connections_view.toggle_pause"
         });
       }
-    });
+    };
+    pause_button?.addEventListener("click", on_toggle_pause);
     const menu_button = container.querySelector('[data-action="open-menu"]');
-    menu_button?.addEventListener("click", (event) => {
-      const menu = new import_obsidian57.Menu(view.plugin.app);
+    const on_open_menu = (event) => {
+      const menu = new import_obsidian60.Menu(view.plugin.app);
       const state = container._connections_menu_state;
       env.build_menu?.(
         "connections:item_view_list_menu",
@@ -37441,42 +41019,41 @@ async function post_process33(view, container, opts = {}) {
         state.view
       );
       if (menu.items?.length) menu.addSeparator();
-      const raw_results = Array.isArray(state.connections_list?.results) ? state.connections_list.results : [];
-      const connections_state = state.connections_list?.item?.data?.connections || {};
-      const visible_results = filter_hidden_results(
-        raw_results,
-        connections_state
-      );
-      env.build_menu?.(
-        "connections:list_menu",
-        menu,
-        state.connections_list,
-        {
-          container: state.container,
-          connections_settings: state.connections_settings,
-          visible_results,
-          render_connections: state.view.render_view.bind(state.view)
-        }
-      );
+      if (state.connections_list) {
+        env.build_menu?.(
+          "connections:list_menu",
+          menu,
+          state.connections_list,
+          {
+            container: state.container,
+            connections_settings: state.connections_settings,
+            visible_results: filter_hidden_results(state.visible_results, state.connections_list.item),
+            render_connections: state.view.render_view.bind(state.view)
+          }
+        );
+      }
       menu.showAtMouseEvent(event);
-    });
+    };
+    menu_button?.addEventListener("click", on_open_menu);
     const open_target_menu = (event) => {
       event.preventDefault();
       event.stopPropagation();
       const state = container._connections_menu_state;
-      const menu = new import_obsidian57.Menu(view.plugin.app);
+      const menu = new import_obsidian60.Menu(view.plugin.app);
       env.build_menu?.("connections:target_menu", menu, state.view);
       if (!(menu.items?.length > 0)) return;
       show_menu(menu, event, sc_top_bar_context);
     };
     sc_top_bar_context?.addEventListener("click", open_target_menu);
-    sc_top_bar_context?.addEventListener("keydown", (event) => {
+    const on_target_keydown = (event) => {
       if (event.key !== "Enter" && event.key !== " ") return;
       open_target_menu(event);
-    });
+    };
+    sc_top_bar_context?.addEventListener("keydown", on_target_keydown);
     const set_target_drag_over = (active) => {
       container.classList.toggle("is-drag-over", Boolean(active));
     };
+    const clear_target_drag_over = () => set_target_drag_over(false);
     const on_target_dragenter = (event) => {
       event.preventDefault();
       set_target_drag_over(true);
@@ -37494,19 +41071,18 @@ async function post_process33(view, container, opts = {}) {
       event.preventDefault();
       event.stopPropagation();
       set_target_drag_over(false);
+      view.plugin.app.dragManager.onDragEnd();
       const targets = resolve_dropped_connections_targets(env, event.dataTransfer);
       if (!targets.length) {
-        new import_obsidian57.Notice("Drop one indexed note or block into Connections.");
+        new import_obsidian60.Notice("Drop one indexed note or block into Connections.");
         return;
       }
       if (targets.length > 1) {
-        new import_obsidian57.Notice("Drop one Connections target at a time.");
+        new import_obsidian60.Notice("Drop one Connections target at a time.");
         return;
       }
       const state = container._connections_menu_state;
-      const action = env.config?.actions?.connections_list_select_target?.action;
-      if (typeof action !== "function") return;
-      await action.call(state.view, {
+      await run_action_entry2(state.view, "connections_list_select_target", {
         target_item: targets[0],
         event_source: "connections_view.drop_target"
       });
@@ -37515,13 +41091,41 @@ async function post_process33(view, container, opts = {}) {
     container.addEventListener("dragover", on_target_dragover);
     container.addEventListener("dragleave", on_target_dragleave);
     container.addEventListener("drop", on_target_drop);
+    const owner_document = container.ownerDocument;
+    owner_document.addEventListener("dragend", clear_target_drag_over);
+    owner_document.defaultView?.addEventListener("blur", clear_target_drag_over);
+    this.attach_disposer(container, () => {
+      pause_button?.removeEventListener("click", on_toggle_pause);
+      menu_button?.removeEventListener("click", on_open_menu);
+      sc_top_bar_context?.removeEventListener("click", open_target_menu);
+      sc_top_bar_context?.removeEventListener("keydown", on_target_keydown);
+      container.removeEventListener("dragenter", on_target_dragenter);
+      container.removeEventListener("dragover", on_target_dragover);
+      container.removeEventListener("dragleave", on_target_dragleave);
+      container.removeEventListener("drop", on_target_drop);
+      owner_document.removeEventListener("dragend", clear_target_drag_over);
+      owner_document.defaultView?.removeEventListener("blur", clear_target_drag_over);
+      clear_target_drag_over();
+      container._has_listeners = false;
+      container._connections_menu_state = null;
+    });
   }
-  const connections_list_component_key = opts.connections_list_component_key || connections_list.connections_list_component_key || "connections_list_v4";
-  const list = await env.smart_components.render_component(connections_list_component_key, connections_list, {
+  if (!connections_item) {
+    list_container.textContent = "No source item detected for current active view.";
+    sc_top_bar_context.textContent = "No target selected";
+    sc_top_bar_context.dataset.key = "";
+    return container;
+  }
+  const list = await env.smart_components.render_component("connections_results", connections_list, {
     ...opts,
     container,
+    on_visible_results(results) {
+      if (container._connections_menu_state === menu_state) menu_state.visible_results = results;
+    },
     render_connections: view.render_view.bind(view)
   });
+  if (container._connections_menu_state !== menu_state) return container;
+  if (opts.render_id !== void 0 && opts.render_id !== view.render_id) return container;
   this.empty(list_container);
   list_container.appendChild(list);
   const entity = connections_list?.item || connections_item;
@@ -37615,7 +41219,7 @@ function get_wikilink(item) {
 
 // src/actions/connections-list/copy_as_links.js
 function get_links_payload(connections_list, params = {}) {
-  const results = Array.isArray(params.visible_results) ? params.visible_results : connections_list?.results || [];
+  const results = Array.isArray(params.visible_results) ? params.visible_results : [];
   return format_connections_as_links(results);
 }
 async function connections_list_copy_as_links(params = {}) {
@@ -37654,92 +41258,192 @@ var menus18 = {
   }
 };
 
+// src/utils/connections_tool_schemas.js
+var connections_tool_action_schemas = {
+  ...collection_tool_action_schemas,
+  filter: {
+    ...collection_tool_action_schemas.filter,
+    properties: Object.fromEntries(connections_filter_keys.map((key) => [
+      key,
+      collection_tool_action_schemas.filter.properties[key]
+    ]))
+  }
+};
+var connection_feedback_schema = {
+  type: "object",
+  properties: {
+    state: { type: "string", enum: ["pinned", "hidden"] }
+  },
+  required: ["state"],
+  additionalProperties: false
+};
+
 // src/actions/connections-list/get_results.js
 async function connections_list_get_results(params = {}) {
-  const target_key = to_trimmed_string4(params.to);
-  if (!target_key) throw new Error("Missing required argument: to");
-  const source = this.env.smart_sources?.get?.(target_key) || this.env.smart_sources?.items?.[target_key];
-  if (!source) {
-    throw new Error(`No Smart Source found for "${target_key}".`);
-  }
-  const connections_list = source.connections || this.new_item?.(source);
-  if (!connections_list) {
-    throw new Error("Unable to create Smart Connections list.");
-  }
-  const results = await connections_list.get_results?.({});
-  const normalized_results = Array.isArray(results) ? results.map(to_result).filter(Boolean) : [];
-  return {
-    ok: true,
-    to: source.key || target_key,
-    total: normalized_results.length,
-    results: normalized_results
-  };
+  return await this.get_results(params);
 }
-var display_name12 = "List Smart Connections";
-var display_description6 = "Returns ranked Smart Connections for a source key.";
-var input_schema2 = {
+var display_name14 = "List Smart Connections";
+var display_description8 = "Returns ranked Smart Connections for a source key.";
+var input_schema4 = {
   type: "object",
-  properties: {
-    to: {
-      type: "string",
-      minLength: 1,
-      description: "Source key or vault-relative path."
-    }
-  },
-  required: ["to"],
+  properties: connections_tool_action_schemas,
   additionalProperties: false
 };
-var output_schema2 = {
-  type: "object",
-  properties: {
-    ok: { type: "boolean" },
-    to: { type: "string" },
-    total: { type: "integer" },
-    results: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          key: { type: "string" },
-          collection_key: { type: "string" },
-          score: { type: ["number", "null"] }
-        },
-        required: ["key", "collection_key", "score"],
-        additionalProperties: false
-      }
-    }
-  },
-  required: ["ok", "to", "total", "results"],
-  additionalProperties: false
+var output_schema2 = null;
+var action_scope5 = {
+  type: "item",
+  collection_key: "connections_lists",
+  item_arg: "key"
 };
-var action_scope3 = {
-  type: "collection",
-  collection_key: "connections_lists"
-};
-var tool2 = {
+var tool4 = {
   name: "smart_connections_list",
+  description: "Use to find semantically related notes or blocks anchored to one known Smart Source. Returns one ranked connection list for the exact source key, with optional result content. Pinned or hidden rows include target-local feedback; omitted feedback means no recorded feedback for that target. Feedback is not a global preference, confidence, or access rule. Hidden and pinned rows retain their ranked slots within limit; pins outside that window are not appended. Do not use for free-form search or per-block analysis; use smart_lookup_query for a query and smart_connections_pro when each embedded block needs a separate connection list.",
   when({ env }) {
     return Boolean(env.connections_lists && env.smart_sources);
   },
+  input_schema: {
+    type: "object",
+    properties: {
+      key: {
+        type: "string",
+        minLength: 1,
+        description: "Exact Smart Source key."
+      },
+      ...connections_tool_action_schemas,
+      include_content: {
+        type: "boolean",
+        description: "Include the text content of each returned item."
+      }
+    },
+    required: ["key"],
+    additionalProperties: false
+  },
+  project_request: project_connections_list_request,
   effects: {
     read_only: true,
     destructive: false,
-    idempotent: true
+    idempotent: true,
+    open_world: false
+  },
+  project_result: project_connections_list_result,
+  output_schema: {
+    type: "object",
+    properties: {
+      ok: { type: "boolean" },
+      key: { type: "string" },
+      total: { type: "integer" },
+      results: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            key: { type: "string" },
+            collection_key: { type: "string" },
+            score: { type: ["number", "null"] },
+            feedback: connection_feedback_schema,
+            content: {
+              type: "string",
+              description: "Item text when include_content is true."
+            }
+          },
+          required: ["key", "collection_key", "score"],
+          additionalProperties: false
+        }
+      }
+    },
+    required: ["ok", "key", "total", "results"],
+    additionalProperties: false
   }
 };
-function to_result(result) {
-  const item = result?.item;
-  const key = to_trimmed_string4(item?.key) || to_trimmed_string4(item?.data?.key) || to_trimmed_string4(item?.path);
-  if (!key) return null;
+function project_connections_list_request(request, { env }) {
+  const target_key = to_trimmed_string5(request.key);
+  if (!target_key) throw new Error("Missing required argument: key");
+  const source = env.smart_sources.get(target_key);
+  if (!source) {
+    throw new Error(`Smart Source not found: "${target_key}".`);
+  }
+  const connections_list = env.connections_lists.new_connections_list(source);
   return {
-    key,
-    collection_key: to_trimmed_string4(item?.collection_key),
-    score: Number.isFinite(result?.score) ? result.score : null
+    scope: connections_list,
+    params: {
+      ...request.limit ? { limit: request.limit } : {},
+      ...request.results_collection_key ? { results_collection_key: request.results_collection_key } : {},
+      ...request.filter ? { filter: request.filter } : {}
+    }
   };
 }
-function to_trimmed_string4(value) {
+async function project_connections_list_result(raw_result, {
+  scope,
+  request
+}) {
+  if (!Array.isArray(raw_result)) {
+    throw new TypeError("Connections List results must be an array.");
+  }
+  const target_key = to_trimmed_string5(scope?.item?.key) || to_trimmed_string5(scope?.data?.item_key);
+  if (!target_key) {
+    throw new TypeError("Connections List scope is missing its source key.");
+  }
+  const include_content = request?.include_content === true;
+  const results = await Promise.all(
+    raw_result.map((result, result_i) => {
+      return to_result2(result, result_i, {
+        include_content
+      });
+    })
+  );
+  return {
+    ok: true,
+    key: target_key,
+    total: results.length,
+    results
+  };
+}
+async function to_result2(result, result_i, {
+  include_content = false
+} = {}) {
+  const item = result?.item;
+  const key = to_trimmed_string5(item?.key) || to_trimmed_string5(item?.data?.key) || to_trimmed_string5(item?.path);
+  if (!key) {
+    throw new TypeError(
+      `Connections List result ${result_i} is missing an item key.`
+    );
+  }
+  const collection_key = to_trimmed_string5(item?.collection_key) || to_trimmed_string5(item?.collection?.collection_key);
+  if (!collection_key) {
+    throw new TypeError(
+      `Connections List result ${result_i} is missing a collection key.`
+    );
+  }
+  const projected_result = {
+    key,
+    collection_key,
+    score: Number.isFinite(result?.score) ? result.score : null,
+    ...result.feedback && result.feedback.state !== "default" ? { feedback: result.feedback } : {}
+  };
+  if (!include_content) {
+    return projected_result;
+  }
+  return {
+    ...projected_result,
+    content: await read_result_content2(item, result_i)
+  };
+}
+async function read_result_content2(item, result_i) {
+  if (typeof item?.read !== "function") {
+    throw new TypeError(
+      `Connections List result ${result_i} cannot provide content.`
+    );
+  }
+  const content = await item.read();
+  if (content === null || content === void 0) {
+    return "";
+  }
+  return typeof content === "string" ? content : JSON.stringify(content, null, 2);
+}
+function to_trimmed_string5(value) {
   return typeof value === "string" ? value.trim() : "";
 }
+var version6 = "3.1.4";
 
 // src/actions/connections-list-item/hide.js
 var SC_RESULT_HIDDEN_CLASS2 = "sc-result-hidden-by-feedback";
@@ -37759,10 +41463,16 @@ function connections_list_item_hide(params = {}) {
       }
     }
     source_item.queue_save();
-    params.container?.classList?.add(SC_RESULT_HIDDEN_CLASS2);
-    if (params.container?.dataset) params.container.dataset.hidden = "true";
+    const hidden = resolve_connection_feedback(source_item, target_item).state === "hidden";
+    params.container?.classList?.toggle(SC_RESULT_HIDDEN_CLASS2, hidden);
+    if (hidden) {
+      if (params.container?.dataset) params.container.dataset.hidden = "true";
+    } else {
+      params.container?.removeAttribute?.("data-hidden");
+    }
     source_item.collection.save();
     source_item.emit_event("connections:hidden_item");
+    source_item.emit_event("connections:feedback_changed");
     return true;
   } catch (err) {
     env?.events?.emit?.("connections:hide_failed", {
@@ -37811,8 +41521,16 @@ function connections_list_item_toggle_pinned(params = {}) {
       if (params.container?.dataset) params.container.dataset.pinned = "true";
       source_item.emit_event("connections:pinned_item");
     }
+    const hidden = resolve_connection_feedback(source_item, target_item).state === "hidden";
+    params.container?.classList?.toggle("sc-result-hidden-by-feedback", hidden);
+    if (hidden) {
+      if (params.container?.dataset) params.container.dataset.hidden = "true";
+    } else {
+      params.container?.removeAttribute?.("data-hidden");
+    }
     source_item.queue_save();
     source_item.collection.save();
+    source_item.emit_event("connections:feedback_changed");
     return true;
   } catch (err) {
     const title_prefix = is_connection_pinned(source_item?.data?.connections, prefixed_key) ? "Unpin" : "Pin";
@@ -37852,9 +41570,11 @@ function connections_list_open_help(params = {}) {
   });
   return true;
 }
-var commands4 = {
+var commands5 = {
   "smart-connections-getting-started": {
+    before_load: true,
     name: "Show: Getting started slideshow",
+    icon: "help-circle",
     register_when({ plugin }) {
       return plugin.manifest.id === "smart-connections";
     },
@@ -37878,10 +41598,10 @@ var menus21 = {
 };
 
 // src/actions/connections-list/open_random_connection.js
-var import_obsidian59 = require("obsidian");
+var import_obsidian62 = require("obsidian");
 
 // node_modules/obsidian-smart-env/utils/open_note.js
-var import_obsidian58 = require("obsidian");
+var import_obsidian61 = require("obsidian");
 async function open_note(plugin, target_path, event = null, opts = {}) {
   const { new_tab = false } = opts;
   const env = plugin.env;
@@ -37901,8 +41621,8 @@ async function open_note(plugin, target_path, event = null, opts = {}) {
   }
   let leaf;
   if (event) {
-    const is_mod = import_obsidian58.Keymap.isModEvent(event);
-    const is_alt = import_obsidian58.Keymap.isModifier(event, "Alt");
+    const is_mod = import_obsidian61.Keymap.isModEvent(event);
+    const is_alt = import_obsidian61.Keymap.isModifier(event, "Alt");
     if (is_mod && is_alt) {
       leaf = plugin.app.workspace.splitActiveLeaf("vertical");
     } else if (is_mod || new_tab) {
@@ -37929,10 +41649,10 @@ async function get_random_connection(env, file_path, { rng = Math.random } = {})
   const source = env.smart_sources.get(file_path);
   if (!source?.should_embed) return null;
   const connections_list = source.connections || env.connections_lists?.new_item?.(source);
-  if (typeof connections_list?.get_results !== "function") return null;
+  if (!connections_list?.get_results) return null;
   let connections = [];
   try {
-    connections = await connections_list.get_results({ limit: DEFAULT_RESULTS_LIMIT });
+    connections = await get_visible_connections_results(connections_list, { limit: DEFAULT_RESULTS_LIMIT });
   } catch (err) {
     console.error("get_random_connection: failed to get connections", err);
     return null;
@@ -37967,7 +41687,7 @@ async function connections_list_open_random_connection(params = {}) {
   const file_path = resolve_file_path(this, params, app2);
   if (!file_path) {
     if (run_native_random_note_command(app2)) return true;
-    new import_obsidian59.Notice("Open a note to get a random connection to the current note.");
+    new import_obsidian62.Notice("Open a note to get a random connection to the current note.");
     env?.events?.emit?.("connections:open_random_unavailable", {
       level: "warning",
       message: "Open a note to get a random connection to the current note.",
@@ -37978,7 +41698,7 @@ async function connections_list_open_random_connection(params = {}) {
   const rand_entity = await get_random_connection(env, file_path);
   const target_path = rand_entity?.item?.path || rand_entity?.item?.key;
   if (!target_path) {
-    new import_obsidian59.Notice("No random connection found for the current note.");
+    new import_obsidian62.Notice("No random connection found for the current note.");
     env?.events?.emit?.("connections:open_random_unavailable", {
       level: "warning",
       message: `No random connection found for ${file_path}.`,
@@ -38000,7 +41720,7 @@ function get_app(env, params = {}) {
 function resolve_file_path(scope, params = {}, app2 = null) {
   const key = params.file_path || params.target_item?.key || params.source_item?.key || scope?.item?.key || "";
   if (key) return String(key).split("#")[0];
-  return app2?.workspace?.getActiveFile?.()?.path || "";
+  return params.active_file_path ?? app2?.workspace?.getActiveFile?.()?.path ?? "";
 }
 async function open_random_connection_target(env, target_path, params = {}) {
   const plugin = params.plugin || env?.smart_connections_plugin || env?.plugin || env?.main || null;
@@ -38020,24 +41740,26 @@ function run_native_random_note_command(app2) {
   return true;
 }
 function get_native_random_note_command_id(app2) {
-  const commands9 = app2?.commands?.commands || {};
+  const commands10 = app2?.commands?.commands || {};
   for (const command_id of NATIVE_RANDOM_NOTE_COMMAND_IDS) {
-    if (commands9[command_id]) return command_id;
+    if (commands10[command_id]) return command_id;
   }
-  const match = Object.entries(commands9).find(([command_id, command]) => {
+  const match = Object.entries(commands10).find(([command_id, command]) => {
     return command_id.startsWith("random-note") && /random note/i.test(command?.name || "");
   });
   return match?.[0] || "";
 }
-var commands5 = {
+function active_note({ plugin, click_event }) {
+  return { plugin, click_event, active_file_path: plugin.app.workspace.getActiveFile?.()?.path ?? "" };
+}
+var commands6 = {
   "smart-connections-random": {
     name: "Open: Random note from connections",
+    icon: "smart-dice",
     register_when({ plugin }) {
       return plugin.manifest.id === "smart-connections";
     },
-    params({ plugin }) {
-      return { plugin };
-    },
+    params: active_note,
     get_scope({ env }) {
       return env.connections_lists;
     }
@@ -38050,6 +41772,7 @@ var ribbon_icons = {
     register_when({ plugin }) {
       return plugin.manifest.id === "smart-connections";
     },
+    params: active_note,
     get_scope({ env }) {
       return env.connections_lists;
     }
@@ -38068,7 +41791,7 @@ var menus22 = {
 
 // src/actions/connections-list/open_settings.js
 async function connections_list_open_settings() {
-  const plugin = this.env?.smart_connections_plugin || this.env?.plugin || this.env?.main;
+  const plugin = this.env?.smart_connections_plugin;
   const app2 = plugin?.app || this.env?.obsidian_app;
   if (!app2?.setting) return false;
   await app2.setting.open?.();
@@ -38077,7 +41800,23 @@ async function connections_list_open_settings() {
 }
 var menus23 = {
   "connections:list_menu": {
-    title: "Connections settings",
+    title: "Settings",
+    icon: "settings",
+    order: 90,
+    build() {
+      this.menu.addItem((item) => {
+        item.setTitle("Settings").setIcon("settings");
+        this.env.build_menu(
+          "connections:settings_menu",
+          item.setSubmenu(),
+          this.scope,
+          this.params
+        );
+      });
+    }
+  },
+  "connections:settings_menu": {
+    title: "All Connections settings",
     icon: "settings",
     order: 90
   }
@@ -38092,6 +41831,7 @@ async function connections_list_open_view(params = {}) {
 }
 var ribbon_icons2 = {
   connections: {
+    before_load: true,
     icon_name: "smart-connections",
     description: "Smart Connections: Open connections view",
     register_when({ plugin }) {
@@ -38105,9 +41845,11 @@ var ribbon_icons2 = {
     }
   }
 };
-var commands6 = {
+var commands7 = {
   "smart-connections-view": {
+    before_load: true,
     name: "Open: Connections view",
+    icon: "smart-connections",
     register_when({ plugin }) {
       return plugin.manifest.id === "smart-connections";
     },
@@ -38126,62 +41868,50 @@ function pre_process2(params) {
   if (!params.results_collection_key) {
     params.results_collection_key = this.collection.results_collection_key;
   }
-  if (!params.filter) params.filter = {};
+  params.filter = copy_connections_filter(params.filter);
   if (!params.score_algo_key) params.score_algo_key = this.collection.score_algo_key;
-  params.to_item = this.item;
-  if (!params.filter.exclude_keys) params.filter.exclude_keys = [];
-  if (!params.filter.exclude_key_starts_with_any) {
-    params.filter.exclude_key_starts_with_any = [];
+  if (params.score_settings == null) {
+    params.score_settings = this.settings?.actions?.[params.score_algo_key] || {};
   }
+  params.to_item = this.item;
   if (!params.filter.frontmatter) params.filter.frontmatter = {};
-  if (!params.filter.frontmatter.include) {
+  if (params.filter.frontmatter.include === void 0) {
     params.filter.frontmatter.include = this.collection.frontmatter_inclusions;
   }
-  if (!params.filter.frontmatter.exclude) {
+  if (params.filter.frontmatter.exclude === void 0) {
     params.filter.frontmatter.exclude = this.collection.frontmatter_exclusions;
   }
   get_connections_feedback_items(this, params);
-  const exclude_keys_set = new Set(params.filter.exclude_keys);
-  exclude_keys_set.add(this.item.key);
-  params.hidden_keys.forEach((key) => exclude_keys_set.add(key));
-  params.pinned_keys.forEach((key) => exclude_keys_set.add(key));
-  params.filter.exclude_keys = Array.from(exclude_keys_set);
+  const exclude_keys = new Set(params.filter.exclude_keys || []);
+  exclude_keys.add(this.item.key);
+  params.filter.exclude_keys = Array.from(exclude_keys);
   if (params.results_collection_key === "smart_blocks") {
-    const exclude_starts_set = new Set(params.filter.exclude_key_starts_with_any);
-    exclude_starts_set.add(this.item.key);
-    params.hidden_keys.forEach((key) => exclude_starts_set.add(key));
-    params.pinned_keys.forEach((key) => exclude_starts_set.add(key));
-    params.filter.exclude_key_starts_with_any = Array.from(exclude_starts_set);
-    if (this.collection.settings.exclude_frontmatter_blocks) {
-      if (!params.filter.exclude_key_ends_with_any || !Array.isArray(params.filter.exclude_key_ends_with_any)) {
-        params.filter.exclude_key_ends_with_any = [];
-      }
-      params.filter.exclude_key_ends_with_any.push("---frontmatter---");
+    const exclude_starts = new Set(params.filter.exclude_key_starts_with_any || []);
+    exclude_starts.add(this.item.key);
+    params.filter.exclude_key_starts_with_any = Array.from(exclude_starts);
+    if (params.exclude_frontmatter_blocks ?? this.collection.settings.exclude_frontmatter_blocks) {
+      const exclude_ends = new Set(Array.isArray(params.filter.exclude_key_ends_with_any) ? params.filter.exclude_key_ends_with_any : []);
+      exclude_ends.add("---frontmatter---");
+      params.filter.exclude_key_ends_with_any = Array.from(exclude_ends);
     }
   }
 }
 function get_connections_feedback_items(connections_list, params) {
   params.hidden = [];
-  params.hidden_keys = [];
   params.pinned = [];
-  params.pinned_keys = [];
   const connections_state = connections_list.item.data?.connections || {};
   Object.entries(connections_state).forEach(([key, state]) => {
     if (!state || state.hidden == null && state.pinned == null) return;
     const [collection_key, ...item_key_parts] = key.split(":");
     if (!collection_key || !item_key_parts.length) return;
-    const item_key = item_key_parts.join(":");
     const collection = connections_list.env[collection_key];
     if (!collection) return;
-    const item = collection.get(item_key);
+    const item = collection.get(item_key_parts.join(":"));
     if (!item) return;
-    if (state.hidden && !state.pinned) {
-      params.hidden.push(item);
-      params.hidden_keys.push(item_key);
-    }
-    if (state.pinned) {
+    if (state.pinned != null) {
       params.pinned.push(item);
-      params.pinned_keys.push(item_key);
+    } else if (state.hidden != null) {
+      params.hidden.push(item);
     }
   });
 }
@@ -38215,7 +41945,7 @@ async function connections_list_select_target(params = {}) {
     event_source: params.event_source || "connections_list_select_target"
   });
 }
-var display_name13 = "Select Connections target";
+var display_name15 = "Select Connections target";
 var menus25 = {
   "connections:item_view_list_menu": {
     title: "Change target",
@@ -38265,7 +41995,7 @@ var menus26 = {
     order: 20
   }
 };
-var version2 = "0.0.1";
+var version7 = "0.0.1";
 
 // src/actions/connections-list/send_to_smart_graph.js
 var SMART_GRAPH_URL = "https://smartconnections.app/smart-graph/";
@@ -38293,12 +42023,56 @@ var menus27 = {
     }
   }
 };
-var version3 = "0.0.1";
+var version8 = "0.0.1";
+
+// src/actions/connections-list/set_graph_component.js
+async function connections_list_set_graph_component(params = {}) {
+  const collection = this.collection;
+  const graph_component_key = params.graph_component_key;
+  const setting_key = params.footer ? "footer_connections_graph_component_key" : "connections_graph_component_key";
+  const options = collection.get_connections_graph_component_options();
+  if (!options.some((option) => option.value === graph_component_key) || graph_component_key === collection.settings[setting_key]) return false;
+  const event_source = params.event_source || "connections_list_set_graph_component";
+  collection.settings[setting_key] = graph_component_key;
+  await collection.env?.smart_settings?.save?.();
+  await params.render_connections?.({
+    connections_item: this.item,
+    force: true,
+    event_source
+  });
+  return true;
+}
+var display_name16 = "Set graph style";
+var graph_menu = {
+  title: "Graph style",
+  icon: "network",
+  order: 70,
+  build() {
+    const collection = this.scope.collection;
+    const options = collection.get_connections_graph_component_options();
+    const setting_key = this.params.footer ? "footer_connections_graph_component_key" : "connections_graph_component_key";
+    const requested_key = collection.settings[setting_key] ?? (this.params.footer ? "none" : "connections_graph_v1");
+    const current_key = options.some((option) => option.value === requested_key) ? requested_key : "connections_graph_v1";
+    this.menu.addItem((item) => {
+      item.setTitle("Graph style").setIcon("network");
+      const submenu = item.setSubmenu();
+      options.forEach((option) => {
+        submenu.addItem((sub_item) => {
+          sub_item.setTitle(option.name).setChecked(option.value === current_key).onClick(() => this.run({ graph_component_key: option.value }));
+        });
+      });
+    });
+  }
+};
+var menus28 = {
+  "connections:settings_menu": graph_menu,
+  "connections:graph_menu": graph_menu
+};
 
 // src/actions/connections-list/toggle_expanded.js
 function connections_list_toggle_expanded(params = {}) {
   const connections_settings = params.connections_settings ?? this?.settings;
-  const current_expanded = Boolean(connections_settings?.expanded_view);
+  const current_expanded = Boolean(connections_settings?.expanded_view ?? this?.settings?.expanded_view);
   const expanded = typeof params.expanded === "boolean" ? params.expanded : !current_expanded;
   if (connections_settings) connections_settings.expanded_view = expanded;
   params.container?.querySelectorAll(".sc-result").forEach((element) => {
@@ -38306,48 +42080,69 @@ function connections_list_toggle_expanded(params = {}) {
   });
   return true;
 }
-var menus28 = {
+var menus29 = {
   "connections:list_menu": {
     title() {
-      const connections_settings = this.params.connections_settings ?? this.scope?.settings;
-      return connections_settings?.expanded_view ? "Collapse all results" : "Expand all results";
+      const expanded = this.params.connections_settings?.expanded_view ?? this.scope?.settings?.expanded_view;
+      return expanded ? "Collapse all results" : "Expand all results";
     },
     icon() {
-      const connections_settings = this.params.connections_settings ?? this.scope?.settings;
-      return connections_settings?.expanded_view ? "fold-vertical" : "unfold-vertical";
+      const expanded = this.params.connections_settings?.expanded_view ?? this.scope?.settings?.expanded_view;
+      return expanded ? "fold-vertical" : "unfold-vertical";
     },
     order: 10
   }
 };
 
 // src/actions/connections-list/toggle_footer_connections.js
-function connections_list_toggle_footer_connections() {
-  const settings = this?.settings;
+function connections_list_toggle_footer_connections(params = {}) {
+  if (params.plugin && this === params.plugin.env) return toggle_after_init(params.plugin);
+  return toggle_footer(this?.settings);
+}
+async function toggle_after_init(plugin) {
+  const { workspace } = plugin.app;
+  if (workspace.layoutReady === false) {
+    await new Promise((resolve) => workspace.onLayoutReady(resolve));
+  }
+  if (!plugin.is_registered) return false;
+  const env = plugin.env;
+  if (!env.connections_lists) {
+    if (env.init) await env.init();
+    else await plugin.ensure_loaded();
+  }
+  if (!plugin.is_registered || plugin.env !== env) return false;
+  return toggle_footer(env.connections_lists?.settings);
+}
+function toggle_footer(settings) {
   if (!settings) return false;
   settings.footer_connections = !settings.footer_connections;
   return true;
 }
-var commands7 = {
+var footer_icon = "smart-footer-connections";
+var placement = {
+  before_load: true,
+  register_when({ plugin }) {
+    return plugin.manifest.id === "smart-connections";
+  },
+  params({ plugin }) {
+    return { plugin };
+  },
+  get_scope({ env }) {
+    return env.connections_lists;
+  }
+};
+var commands8 = {
   "toggle-footer-connections": {
+    ...placement,
     name: "Toggle: Footer connections",
-    register_when({ plugin }) {
-      return plugin.manifest.id === "smart-connections";
-    },
-    get_scope({ env }) {
-      return env.connections_lists;
-    }
+    icon: footer_icon
   }
 };
 var ribbon_icons3 = {
   footer_connections: {
-    icon_name: "smart-footer-connections",
-    description: "Toggle Footer Connections",
-    register_when({ plugin }) {
-      return plugin.manifest.id === "smart-connections";
-    },
-    get_scope({ env }) {
-      return env.connections_lists;
-    }
+    ...placement,
+    icon_name: footer_icon,
+    description: "Toggle Footer Connections"
   }
 };
 
@@ -38359,7 +42154,7 @@ async function connections_list_toggle_paused(params = {}) {
   });
   return true;
 }
-var menus29 = {
+var menus30 = {
   "connections:item_view_list_menu": {
     title() {
       return this.scope?.paused ? "Resume auto-refresh" : "Pause auto-refresh";
@@ -38385,6 +42180,7 @@ function connections_list_unhide_all(params = {}) {
       force: true
     });
     source_item.collection.save();
+    source_item.emit_event("connections:feedback_changed");
     return true;
   } catch (err) {
     this.env?.events?.emit?.("connections:unhide_failed", {
@@ -38397,7 +42193,7 @@ function connections_list_unhide_all(params = {}) {
     return false;
   }
 }
-var menus30 = {
+var menus31 = {
   "connections:list_menu": {
     title() {
       const hidden_count = count_hidden_connections(this.scope?.item?.data?.connections);
@@ -38421,9 +42217,14 @@ function connections_list_unpin_all(params = {}) {
     params.container?.querySelectorAll?.(".sc-result[data-pinned]").forEach((result_el) => {
       result_el.classList.remove("sc-result-pinned");
       result_el.removeAttribute("data-pinned");
+      const hidden = is_connection_hidden(source_item.data.connections, result_el.dataset.prefixedKey);
+      result_el.classList.toggle("sc-result-hidden-by-feedback", hidden);
+      if (hidden) result_el.dataset.hidden = "true";
+      else result_el.removeAttribute("data-hidden");
     });
     source_item.queue_save();
     source_item.collection.save();
+    source_item.emit_event("connections:feedback_changed");
     return true;
   } catch (err) {
     this.env?.events?.emit?.("connections:unpin_failed", {
@@ -38436,7 +42237,7 @@ function connections_list_unpin_all(params = {}) {
     return false;
   }
 }
-var menus31 = {
+var menus32 = {
   "connections:list_menu": {
     title() {
       const pinned_count = count_pinned_connections(this.scope?.item?.data?.connections);
@@ -38463,7 +42264,7 @@ function connections_target_blocks() {
     return String(left?.key || "").localeCompare(String(right?.key || ""));
   });
 }
-var menus32 = {
+var menus33 = {
   "connections:target_menu": {
     title: "Blocks",
     icon: "blocks",
@@ -38512,7 +42313,7 @@ function connections_target_history() {
   const history = Array.isArray(this.connections_target_history) ? this.connections_target_history : [];
   return history.slice(0, HISTORY_LIMIT).map((key) => this.env.smart_sources?.get?.(key) || this.env.smart_sources?.items?.[key]).filter(Boolean);
 }
-var menus33 = {
+var menus34 = {
   "connections:target_menu": {
     title: "History",
     icon: "history",
@@ -38565,9 +42366,11 @@ function env_insert_connections_codeblock(params = {}) {
   editor.replaceSelection(build_connections_codeblock());
   return true;
 }
-var commands8 = {
+var commands9 = {
   "insert-connections-codeblock": {
+    before_load: true,
     name: "Insert: Connections codeblock",
+    icon: "code",
     context: "editor",
     register_when({ plugin }) {
       return plugin.manifest.id === "smart-connections";
@@ -38582,6 +42385,7 @@ var commands8 = {
 };
 
 // src/views/connections_item_view.js
+var target_request_id = 0;
 var ConnectionsItemView = class extends SmartItemView {
   static get view_type() {
     return "smart-connections-view";
@@ -38595,11 +42399,33 @@ var ConnectionsItemView = class extends SmartItemView {
   static get register_open_command() {
     return false;
   }
+  /** Set by SmartEnv.create_env_getter when the plugin registers its views. */
+  static env;
+  static get default_open_location() {
+    return this.env?.settings?.connections_lists?.connections_view_location === "left" ? "left" : "right";
+  }
+  static open(workspace, params = {}) {
+    const leaf = this.get_leaf(workspace);
+    if (leaf) return void this.open_leaf(workspace, leaf, params);
+    super.open(workspace, params);
+  }
   constructor(leaf, plugin) {
     super(leaf, plugin);
     this.paused = false;
     this.pause_controls = null;
     this.current = null;
+    this.selection_id = 0;
+    this.render_id = 0;
+  }
+  /** Preserve explicit selection order while a leaf opens or the environment loads. */
+  static create_selection_params(target_item, params = {}) {
+    return { ...params, connections_item: target_item, selection_id: ++target_request_id };
+  }
+  render_view_when_ready(params = {}) {
+    if (params.selection_id) {
+      return this.select_target(params.connections_item, params);
+    }
+    return super.render_view_when_ready(params);
   }
   /**
    * Set whether this view follows the active source.
@@ -38620,6 +42446,7 @@ var ConnectionsItemView = class extends SmartItemView {
   async toggle_paused(params = {}) {
     const paused = this.set_paused(!this.paused);
     if (paused) return paused;
+    this.selection_id = ++target_request_id;
     const active_path = this.plugin.app.workspace.getActiveFile()?.path;
     if (!active_path) return paused;
     const active_item = this.env.smart_sources.get(active_path);
@@ -38639,9 +42466,12 @@ var ConnectionsItemView = class extends SmartItemView {
    */
   async select_target(target_item, params = {}) {
     if (!target_item) return false;
+    const { selection_id = ++target_request_id, ...render_params } = params;
+    if (selection_id <= this.selection_id) return false;
+    this.selection_id = selection_id;
     this.set_paused(true);
     return await this.render_target(target_item, {
-      ...params,
+      ...render_params,
       force: true
     });
   }
@@ -38653,7 +42483,8 @@ var ConnectionsItemView = class extends SmartItemView {
    */
   async render_target(target_item = this.current, params = {}) {
     if (!target_item) return false;
-    await this.render_view({
+    this.current = target_item;
+    await this.render_view_when_ready({
       ...params,
       connections_item: target_item
     });
@@ -38662,36 +42493,56 @@ var ConnectionsItemView = class extends SmartItemView {
   async render_view(params = {}, container = this.container) {
     if (!params.connections_item) {
       const active_path = this.plugin.app.workspace.getActiveFile()?.path;
-      params.connections_item = this.env.smart_sources.get(active_path);
+      params.connections_item = this.paused && this.current ? this.current : this.env.smart_sources.get(active_path);
     }
+    const render_id = ++this.render_id;
     this.current = params.connections_item;
     this.pause_controls = null;
     const frag = await this.env.smart_components.render_component("connections_view_v3", this, {
-      connections_item: params.connections_item
+      connections_item: params.connections_item,
+      render_id
     });
+    if (render_id !== this.render_id) return;
     container.empty();
     container.appendChild(frag);
     this.register_env_listeners();
     this.env.events.emit("connections:opened");
+  }
+  onResize() {
+    super.onResize();
+    if (!this._smart_item_view_initialized || this.env?.state !== "loaded") return;
+    if (this.paused || !is_visible(this.container)) return;
+    window.clearTimeout(this.handle_current_source_debounce);
+    this.handle_current_source_debounce = null;
+    const active_path = this.plugin.app.workspace.getActiveFile()?.path;
+    if (!active_path || active_path === this.current?.key) return;
+    const active_item = this.env.smart_sources.get(active_path);
+    if (!active_item || active_item.is_media && active_item.should_embed === false) return;
+    this.render_target(active_item);
   }
   async open_settings() {
     await this.app.setting.open();
     await this.app.setting.openTabById(this.plugin.manifest.id);
   }
   register_env_listeners() {
-    let handle_current_source_debounce;
     register_env_event_listener(this, "sources:opened", (event = {}) => {
+      window.clearTimeout(this.handle_current_source_debounce);
+      this.handle_current_source_debounce = null;
       if (this.paused) return;
       if (!is_visible(this.container)) return;
       const connections_item = this.env[event.collection_key || "smart_sources"]?.get(event.item_key || event.key);
+      if (!connections_item) return;
       if (connections_item.is_media && connections_item.should_embed === false) return;
       if (connections_item.key === this.current?.key) return;
-      if (handle_current_source_debounce) window.clearTimeout(handle_current_source_debounce);
-      handle_current_source_debounce = window.setTimeout(() => {
+      const selection_id = this.selection_id;
+      this.handle_current_source_debounce = window.setTimeout(() => {
+        if (this.paused || selection_id !== this.selection_id || !is_visible(this.container)) return;
         this.render_target(connections_item);
       }, 250);
     });
     register_env_event_listener(this, "settings:changed", (event) => {
+      if (event.path_string === "connections_lists.connections_view_location") return;
+      if (event.path_string === "connections_lists.components.connections_graph_v1.render_links") return;
       if (event.path?.includes("expanded_view")) return;
       if (event.path?.includes("connections_lists") && is_visible(this.container)) {
         this.render_target();
@@ -38780,9 +42631,10 @@ async function source_view_connections(params = {}) {
   const workspace = params.workspace || env?.obsidian_app?.workspace || env?.plugin?.app?.workspace || env?.smart_connections_plugin?.app?.workspace || activeWindow.app?.workspace;
   if (!source_item?.key || !workspace) return false;
   const event_source = params.event_source || "source_view_connections";
-  const view = await get_or_open_connections_view(workspace);
+  const selection_params = ConnectionsItemView.create_selection_params(source_item, { event_source });
+  const view = await get_or_open_connections_view(workspace, selection_params);
   if (view) {
-    await render_connections_view(view, source_item, { event_source });
+    await render_connections_view(view, source_item, selection_params);
     return true;
   }
   env?.events?.emit?.("connections:show", {
@@ -38792,22 +42644,24 @@ async function source_view_connections(params = {}) {
   });
   return true;
 }
-async function get_or_open_connections_view(workspace) {
+async function get_or_open_connections_view(workspace, params = {}) {
   const existing_view = ConnectionsItemView.get_view?.(workspace);
-  if (existing_view) {
+  if (typeof existing_view?.select_target === "function") {
     await reveal_connections_leaf(workspace, existing_view.leaf);
     return existing_view;
   }
   const existing_leaf = ConnectionsItemView.get_leaf?.(workspace);
   if (existing_leaf) {
     await reveal_connections_leaf(workspace, existing_leaf);
-    return ConnectionsItemView.get_view?.(workspace) || existing_leaf.view || null;
+    const view2 = ConnectionsItemView.get_view?.(workspace) || existing_leaf.view;
+    if (typeof view2?.select_target === "function") return view2;
   }
-  const opened = await ConnectionsItemView.open?.(workspace, { active: true });
+  const opened = await ConnectionsItemView.open?.(workspace, { ...params, active: true });
   const opened_view = ConnectionsItemView.get_view?.(workspace) || opened || null;
   const opened_leaf = ConnectionsItemView.get_leaf?.(workspace) || opened_view?.leaf;
   await reveal_connections_leaf(workspace, opened_leaf);
-  return opened_view || opened_leaf?.view || null;
+  const view = ConnectionsItemView.get_view?.(workspace) || opened_leaf?.view || opened_view;
+  return typeof view?.select_target === "function" ? view : null;
 }
 async function reveal_connections_leaf(workspace, leaf) {
   if (!workspace || !leaf) return false;
@@ -38832,10 +42686,25 @@ function expand_leaf_ancestors(leaf) {
 }
 async function render_connections_view(view, source_item, params = {}) {
   await view.select_target(source_item, {
+    ...params,
     event_source: params.event_source || "source_view_connections"
   });
 }
-var menus34 = {
+var file_menu = {
+  use_smart_source: true,
+  title: "View connections",
+  icon: "smart-connections",
+  order: 20,
+  get_scope({ native }) {
+    return native.source_item;
+  },
+  when() {
+    return Boolean(this.env.connections_lists && this.scope.key) && !(this.scope.is_media && this.scope.should_embed === false);
+  }
+};
+var menus35 = {
+  "obsidian:file-menu": file_menu,
+  "obsidian:link-menu": file_menu,
   "source:menu": {
     title: "View connections",
     icon: "smart-connections",
@@ -38852,56 +42721,58 @@ var smart_env_config3 = {
     connections_lists: connections_lists_default
   },
   items: {
-    connections_list: { class: ConnectionsList, version: "3.1.1" }
+    connections_list: { class: ConnectionsList, version: "3.1.8" }
   },
   modules: {},
   components: {
-    connections_codeblock: { render: render28, version: "3.1.1" },
-    connections_footer_view: { render: render29, version: "3.1.1" },
-    connections_graph_v1: { render: render30, version: "3.1.1" },
-    connections_list_item_v3: { render: render31, settings_config: settings_config11, version: "3.1.1" },
-    connections_list_v3: { render: render32, display_name: display_name10, version: "3.1.1" },
-    connections_list_v4: { render: render33, settings_config: settings_config12, display_name: display_name11, version: "3.1.1" },
-    connections_settings_header: { render: render34, version: "3.1.1" },
-    connections_settings_lookup_callout: { render: render35, version: "3.1.1" },
-    connections_view_v3: { render: render36, version: "3.1.1" }
+    connections_codeblock: { render: render28, version: "3.1.8" },
+    connections_footer_view: { render: render29, version: "3.1.8" },
+    connections_graph_v1: { render: render30, display_name: display_name11, description, version: "3.1.8" },
+    connections_list: { render: render31, display_name: display_name12, version: "3.1.8" },
+    connections_list_item_v3: { render: render32, settings_config: settings_config11, display_name: display_name13, description: description2, version: "3.1.8" },
+    connections_results: { render: render33, version: "3.1.8" },
+    connections_settings_header: { render: render34, version: "3.1.8" },
+    connections_settings_lookup_callout: { render: render35, version: version5 },
+    connections_view_v3: { render: render36, version: "3.1.8" }
   },
   actions: {
-    connections_list_copy_as_links: { action: connections_list_copy_as_links, menus: menus18, version: "3.1.1" },
-    connections_list_get_results: { action: connections_list_get_results, display_name: display_name12, display_description: display_description6, action_scope: action_scope3, tool: tool2, input_schema: input_schema2, output_schema: output_schema2, version: "3.1.1" },
-    connections_list_item_hide: { action: connections_list_item_hide, menus: menus19, version: "3.1.1" },
-    connections_list_item_toggle_pinned: { action: connections_list_item_toggle_pinned, menus: menus20, version: "3.1.1" },
-    connections_list_open_help: { action: connections_list_open_help, commands: commands4, menus: menus21, version: "3.1.1" },
-    connections_list_open_random_connection: { action: connections_list_open_random_connection, commands: commands5, ribbon_icons, menus: menus22, version: "3.1.1" },
-    connections_list_open_settings: { action: connections_list_open_settings, menus: menus23, version: "3.1.1" },
-    connections_list_open_view: { action: connections_list_open_view, commands: commands6, ribbon_icons: ribbon_icons2, version: "3.1.1" },
-    connections_list_pre_process: { action: pre_process2, pre_process: pre_process2, version: "3.1.1" },
-    connections_list_refresh: { action: connections_list_refresh, menus: menus24, version: "3.1.1" },
-    connections_list_select_target: { action: connections_list_select_target, display_name: display_name13, menus: menus25, version: "3.1.1" },
-    connections_list_send_to_context: { action: connections_list_send_to_context, menus: menus26, version: version2 },
-    connections_list_send_to_smart_graph: { action: connections_list_send_to_smart_graph, menus: menus27, version: version3 },
-    connections_list_toggle_expanded: { action: connections_list_toggle_expanded, menus: menus28, version: "3.1.1" },
-    connections_list_toggle_footer_connections: { action: connections_list_toggle_footer_connections, commands: commands7, ribbon_icons: ribbon_icons3, version: "3.1.1" },
-    connections_list_toggle_paused: { action: connections_list_toggle_paused, menus: menus29, version: "3.1.1" },
-    connections_list_unhide_all: { action: connections_list_unhide_all, menus: menus30, version: "3.1.1" },
-    connections_list_unpin_all: { action: connections_list_unpin_all, menus: menus31, version: "3.1.1" },
-    connections_target_blocks: { action: connections_target_blocks, menus: menus32, version: "3.1.1" },
-    connections_target_history: { action: connections_target_history, menus: menus33, version: "3.1.1" },
-    env_insert_connections_codeblock: { action: env_insert_connections_codeblock, commands: commands8, version: "3.1.1" },
-    source_view_connections: { action: source_view_connections, menus: menus34, version: "3.1.1" }
+    connections_list_copy_as_links: { action: connections_list_copy_as_links, menus: menus18, version: "3.1.8" },
+    connections_list_get_results: { action: connections_list_get_results, display_name: display_name14, display_description: display_description8, action_scope: action_scope5, tool: tool4, input_schema: input_schema4, output_schema: output_schema2, version: version6 },
+    connections_list_item_hide: { action: connections_list_item_hide, menus: menus19, version: "3.1.8" },
+    connections_list_item_toggle_pinned: { action: connections_list_item_toggle_pinned, menus: menus20, version: "3.1.8" },
+    connections_list_open_help: { action: connections_list_open_help, commands: commands5, menus: menus21, version: "3.1.8" },
+    connections_list_open_random_connection: { action: connections_list_open_random_connection, commands: commands6, ribbon_icons, menus: menus22, version: "3.1.8" },
+    connections_list_open_settings: { action: connections_list_open_settings, menus: menus23, version: "3.1.8" },
+    connections_list_open_view: { action: connections_list_open_view, commands: commands7, ribbon_icons: ribbon_icons2, version: "3.1.8" },
+    connections_list_pre_process: { action: pre_process2, pre_process: pre_process2, version: "3.1.8" },
+    connections_list_refresh: { action: connections_list_refresh, menus: menus24, version: "3.1.8" },
+    connections_list_select_target: { action: connections_list_select_target, display_name: display_name15, menus: menus25, version: "3.1.8" },
+    connections_list_send_to_context: { action: connections_list_send_to_context, menus: menus26, version: version7 },
+    connections_list_send_to_smart_graph: { action: connections_list_send_to_smart_graph, menus: menus27, version: version8 },
+    connections_list_set_graph_component: { action: connections_list_set_graph_component, display_name: display_name16, menus: menus28, version: "3.1.8" },
+    connections_list_toggle_expanded: { action: connections_list_toggle_expanded, menus: menus29, version: "3.1.8" },
+    connections_list_toggle_footer_connections: { action: connections_list_toggle_footer_connections, commands: commands8, ribbon_icons: ribbon_icons3, version: "3.1.8" },
+    connections_list_toggle_paused: { action: connections_list_toggle_paused, menus: menus30, version: "3.1.8" },
+    connections_list_unhide_all: { action: connections_list_unhide_all, menus: menus31, version: "3.1.8" },
+    connections_list_unpin_all: { action: connections_list_unpin_all, menus: menus32, version: "3.1.8" },
+    connections_target_blocks: { action: connections_target_blocks, menus: menus33, version: "3.1.8" },
+    connections_target_history: { action: connections_target_history, menus: menus34, version: "3.1.8" },
+    env_insert_connections_codeblock: { action: env_insert_connections_codeblock, commands: commands9, version: "3.1.8" },
+    source_view_connections: { action: source_view_connections, menus: menus35, version: "3.1.8" }
   }
 };
 
 // src/views/settings_tab.js
 var ScEarlySettingsTab = class extends SmartPluginSettingsTab {
+  static settings_after_init = true;
   constructor(app2, plugin) {
     super(app2, plugin);
     this.plugin = plugin;
   }
   hide() {
     super.hide?.();
-    this.plugin_container?.empty?.();
     this.turn_off_listener?.();
+    this.turn_off_listener = null;
   }
   async render_header(container) {
     const header = await this.env.smart_components.render_component("connections_settings_header", this.plugin);
@@ -38909,8 +42780,6 @@ var ScEarlySettingsTab = class extends SmartPluginSettingsTab {
   }
   async render_plugin_settings(container) {
     if (!container) return;
-    container.empty?.();
-    container.createDiv({ text: "Loading main settings...", cls: "sc-loading" });
     container.empty?.();
     const cl_container = container.createDiv({
       cls: "sc-settings-tab__section",
@@ -39011,7 +42880,7 @@ var ScEarlySettingsTab = class extends SmartPluginSettingsTab {
   register_env_events() {
     if (this.turn_off_listener || !this.env?.events) return;
     this.turn_off_listener = this.env.events.on("settings:changed", (event) => {
-      if (event.path?.includes("connections_post_process") || event.path?.includes("score_algo_key") || event.path?.includes("connections_list_item")) {
+      if (event.path?.includes("connections_post_process") || event.path?.includes("score_algo_key") || event.path?.includes("connections_list_item") || event.path?.includes("connections_graph_component_key") || event.path?.includes("footer_connections_graph_component_key")) {
         this.render_plugin_settings(this.plugin_container);
       }
     });
@@ -39019,16 +42888,16 @@ var ScEarlySettingsTab = class extends SmartPluginSettingsTab {
 };
 
 // node_modules/obsidian-smart-env/views/release_notes_view.js
-var import_obsidian60 = require("obsidian");
+var import_obsidian63 = require("obsidian");
 var ReleaseNotesView = class extends SmartItemView {
   static view_type = "smart-release-notes-view";
   static display_text = "Release Notes";
   static icon_name = "file-text";
   static plugin_id = "";
   static release_notes_md = "";
-  static open(workspace, version4, active = true) {
+  static open(workspace, version9, active = true) {
     const leaf = workspace.getLeaf("tab");
-    leaf.setViewState({ type: this.view_type, active, state: { version: version4 } });
+    leaf.setViewState({ type: this.view_type, active, state: { version: version9 } });
   }
   onOpen() {
     this.titleEl.setText(`What's new in v${this.version}? (${this.constructor.plugin_id})`);
@@ -39048,7 +42917,7 @@ var ReleaseNotesView = class extends SmartItemView {
       await new Promise((resolve) => setTimeout(resolve, 100));
       console.warn("Waiting for containerEl to be ready...", this.container);
     }
-    await import_obsidian60.MarkdownRenderer.render(
+    await import_obsidian63.MarkdownRenderer.render(
       this.app,
       this.constructor.release_notes_md,
       this.container,
@@ -39078,9 +42947,9 @@ var ReleaseNotesView = class extends SmartItemView {
 function escape_regex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
-function build_version_matcher(version4) {
-  if (!version4) return null;
-  const safe_version = escape_regex(version4);
+function build_version_matcher(version9) {
+  if (!version9) return null;
+  const safe_version = escape_regex(version9);
   return new RegExp(`\\bv?${safe_version}\\b`, "i");
 }
 function heading_matches_version({ matcher, heading_text }) {
@@ -39089,7 +42958,7 @@ function heading_matches_version({ matcher, heading_text }) {
 }
 
 // releases/latest_release.md
-var latest_release_default = "# Smart Connections Core v4.7\n\n> [!NOTE] What's new in `v4.7.2`\n> Updated: Smart Environment\n> Updated: minimum Obsidian app version to 1.8.7\n> Added: Connections list display configuration\n\n## Related notes show up sooner. Change the anchor in place.\n\nSmart Connections still starts from the note in front of you. v4.7 removes the detour when another source should take over: choose a recent note, focus on one block, or drop a vault file onto Connections and let the list update in place.\n\nThe larger upgrade is underneath the list. Smart Environment v3 gets Connections ready sooner, adds more built-in local embedding models, and lets you switch models without restarting Obsidian or deleting the embeddings you may want to return to.\n\n![](https://smartconnections.app/assets/connections-target-menu-history-populated-core-crop-desktop-2026-07-30.png)\n\n> Update all installed Smart Plugins together, then restart Obsidian. Smart Connections Core v4.7 requires Smart Environment v3.\n\n## A stronger semantic engine before the first result\n\nConnections depends on the embedding model that turns your notes into semantic signals. v3 makes that choice less permanent and more useful:\n\n- Start using Connections sooner after opening Obsidian.\n- Choose from a broader built-in catalog, including more lightweight and multilingual local models.\n- Change the active model without deleting another model's stored embeddings.\n- Use the improved Environment Stats and source inspector when a note appears stale, skipped, or unexpectedly absent from results.\n\n![](https://smartconnections.app/assets/environment-settings-model-and-embedding-controls-embedding-chat-models-focused-crop-publication-srgb-2982b4f688a4-2026-07-29.png)\n\nLearn more about the release of [Smart Environment v3](https://smartconnections.app/smart-environment/releases/3-0/?utm_source=smart-connections-release).\n\n## Change the target without changing your workspace\n\nThe active note remains the calm default. When it is not the source you want, the target menu now gives you three direct alternatives:\n\n- Pick a recent Connections target.\n- Focus on a specific block inside the current note.\n- Drop another vault file onto the Connections view.\n\nThe related-note list updates around that source without making you navigate away first.\n\n![](https://smartconnections.app/assets/connections-target-menu-blocks-populated-core-crop-desktop-2026-07-27.png)\n\n## Keep a useful result set moving\n\nThe list menu now follows the same shared action system used across Smart Environment v3. Pause or refresh discovery, open a random connection, copy the list, or continue with the reviewed sources in Context or Graph without rebuilding the set by hand.\n\nSource menus elsewhere in the suite can also open Connections for the item you are already looking at. The workflow begins from the source, not from hunting down the right plugin command.\n\n![](https://smartconnections.app/assets/connections-list-menu-core-crop-desktop-2026-07-27.png)\n\n## Put Connections where it helps\n\nFooter Connections now uses a configurable display component instead of a single graph on/off switch. Choose the supported presentation that fits the note surface and screen size. Scores also follow the final displayed ranking score when another ranking step provides one, so the number beside a result better matches the order you see.\n\n![](https://smartconnections.app/assets/connections-settings-display-controls-display-components-focused-crop-publication-srgb-78a34afa1fca-2026-07-29.png)\n\n\n## Before / After\n\n| Before | With Smart Connections Core v4.7 |\n| --- | --- |\n| Connections could take longer to become ready after startup. | Smart Environment v3 reduces blocking and repeated startup work. |\n| Trying another embedding model felt like committing to a rebuild. | Switch models without deleting the previous model's stored embeddings. |\n| Retargeting often meant navigating to another note first. | Choose a recent note, a current-note block, or drop a file onto the view. |\n| A useful result list could become a dead end. | Continue the reviewed sources through consistent Context and Graph actions. |\n| Footer display was controlled by one graph toggle. | Choose the supported Connections component that fits the surface. |\n\n## Supporting improvements\n\n- More consistent list, result, command, ribbon, pause, and random-connection actions.\n- A shared source action for opening Connections from supported Smart Plugin menus.\n- Better score display after optional ranking.\n- Improved vector compatibility and performance reporting through Smart Environment v3.\n\n## Learn more\n\n- [Smart Connections overview](https://smartconnections.app/smart-connections/?utm_source=smart-connections-release)\n- [Smart Connections documentation](https://smartconnections.app/docs/connections/?utm_source=smart-connections-release)\n- [Smart Connections getting started](https://smartconnections.app/smart-connections/getting-started/?utm_source=smart-connections-release)\n- [Smart Connections FAQ](https://smartconnections.app/smart-connections/faq/?utm_source=smart-connections-release)\n\nUpdated: 2026-08-06\n\n[More details about the latest releases](https://smartconnections.app/smart-connections/releases/4-7/?utm_source=smart-connections-release)\n";
+var latest_release_default = "# Smart Connections Core v4.7\n\n> [!NOTE] What's new in `v4.7.4`\n> Want a map in the sidebar and just the list at the bottom of each note? Choose **2D similarity map (Classic)** under **Graph style** in Connections. Turn on **Show footer connections** and set the footer graph to **None**.\n>\n> ![The same note explored through an in-note list, a similarity map, and ranked matches](https://smartconnections.app/assets/connections-list-mini-graph-ranked-results-editorial-hero-reviewed-1280x720-2026-07-29.png)\n>\n> If you moved Connections into an editor tab, it stays there. Your **Default Connections sidebar** preference applies only to new views.\n>\n> ### Full release notes\n>\n> #### Finding related notes\n>\n> - Choose **View connections** from search results, the Quick Switcher, or Bases.\n> - Right-click an internal link or a Canvas file card to explore the note's connections without opening it first. Menus hide actions that don't apply to the selected file.\n> - Opening Connections from another Smart Plugin keeps the source you chose, even when the view was closed.\n> - With auto-refresh enabled, a hidden Connections view catches up to the current note when you bring it back into view.\n> - Dragging an item from a Smart Plugin into Connections now identifies the intended note or block more reliably. ([#1367](https://github.com/brianpetro/obsidian-smart-connections/issues/1367?utm_source=smart-connections-release))\n> - Connections returns results faster and uses its own scoring settings, even when Lookup uses the same scoring method.\n> - If a note is too short to find matches, the view suggests adding text or adjusting **Minimum length for sources**. Other empty lists suggest refreshing, checking filters, and reviewing embedding status. ([#1383](https://github.com/brianpetro/obsidian-smart-connections/issues/1383?utm_source=smart-connections-release))\n> - In Pro, **Include filter** and **Exclude filter** now wait until you pause typing before refreshing results.\n> - Embedded Connections lists keep their own filters, settings, and results separate from the sidebar and from one another.\n> - Connections now applies local search options once, with specific search choices taking priority over defaults. Removed older, redundant options.\n>\n> #### Display and workspace\n>\n> - Open **Graph style** from the Connections settings menu or by right-clicking the graph. The familiar graph is now called the **2D similarity map (Classic)**.\n> - Choose **None** to hide the graph and keep the results. The view and embedded lists share a default graph style, with a separate choice for Footer Connections.\n> - Pinned and hidden connections are easier to tell apart on the map.\n> - Reorganized the Connections menus and simplified display settings. **Show formatted text** now explains how to switch between formatted results and plain text.\n> - The sidebar, embedded lists, and footer now use the same display rules.\n> - Opening Connections reuses the view where you placed it, including in an editor tab. Changing **Default Connections sidebar** affects new views only.\n> - Graph, footer, and result style preferences carry over through upgrades, including edits made while loading. Related controls update correctly after you reopen settings.\n>\n> #### Startup and note footers\n>\n> - Open Connections from the ribbon or command palette immediately and follow loading progress in the view. Restored tabs and embedded lists no longer require a full Smart Environment load at startup.\n> - Open and edit Connections settings before the full Smart Environment loads.\n> - Toggle Footer Connections from the ribbon or command palette before loading vault data. If needed, choose **Load Smart Environment** at the bottom of the note to see results.\n> - Footer Connections no longer takes the space reserved for Obsidian's backlinks. ([#1389](https://github.com/brianpetro/obsidian-smart-connections/issues/1389?utm_source=smart-connections-release))\n> - On mobile, the footer waits for the editor to return before refreshing and cancels pending updates when the view closes.\n> - Connections commands now have icons. New startup checks help keep ribbon icons in the order you chose.\n> - Simplified startup and removed unused development dependencies.\n> - Improved ribbon icon registration resolves issues with missing or incorrectly ordered icons in the ribbon. ([#1390](https://github.com/brianpetro/obsidian-smart-connections/issues/1390?utm_source=smart-connections-release))\n>\n> #### Connected tools and saved requests\n>\n> - Connected tools can choose **Sources** or **Blocks**, set a result limit, and apply filters. Results more closely match what you see in the Connections view.\n> - Tool guidance now explains when to request one ranked list for a known source and when to use Lookup for a question.\n> - **Update saved requests.** In `smart_connections_list`, replace `to` with `key` for the source. The response also identifies that source as `key`. The old selector is no longer accepted. Ranking, filters, pin and hide feedback, and optional content remain available.\n\n## Related notes show up sooner. Change the anchor in place.\n\nSmart Connections still starts from the note in front of you. v4.7 removes the detour when another source should take over: choose a recent note, focus on one block, or drop a vault file onto Connections and let the list update in place.\n\nThe larger upgrade is underneath the list. Smart Environment v3 gets Connections ready sooner, adds more built-in local embedding models, and lets you switch models without restarting Obsidian or deleting the embeddings you may want to return to.\n\n![](https://smartconnections.app/assets/connections-target-menu-target-choices-crop-source-dark-v4.7.2.png)\n\n> Update all installed Smart Plugins together, then restart Obsidian. Smart Connections Core v4.7 requires Smart Environment v3.\n\n## A stronger semantic engine before the first result\n\nConnections depends on the embedding model that turns your notes into semantic signals. v3 makes that choice less permanent and more useful:\n\n- Start using Connections sooner after opening Obsidian.\n- Choose from a broader built-in catalog, including more lightweight and multilingual local models.\n- Change the active model without deleting another model's stored embeddings.\n- Use the improved Environment Stats and source inspector when a note appears stale, skipped, or unexpectedly absent from results.\n\n![](https://smartconnections.app/assets/environment-settings-model-and-embedding-controls-embedding-chat-models-focused-crop-publication-srgb-2982b4f688a4-2026-07-29.png)\n\nLearn more about the release of [Smart Environment v3](https://smartconnections.app/smart-environment/releases/3-0/?utm_source=smart-connections-release).\n\n## Change the target without changing your workspace\n\nThe active note remains the calm default. When it is not the source you want, the target menu now gives you three direct alternatives:\n\n- Pick a recent Connections target.\n- Focus on a specific block inside the current note.\n- Drop another vault file onto the Connections view.\n\nThe related-note list updates around that source without making you navigate away first.\n\n![](https://smartconnections.app/assets/connections-target-menu-blocks-populated-core-crop-desktop-2026-07-27.png)\n\n## Keep a useful result set moving\n\nThe list menu now follows the same shared action system used across Smart Environment v3. Pause or refresh discovery, open a random connection, copy the list, or continue with the reviewed sources in [Context](https://smartconnections.app/docs/context/?utm_source=smart-connections-release#smart-context-builder) or [Graph](https://smartconnections.app/docs/graph/?utm_source=smart-connections-release) without rebuilding the set by hand.\n\nSource menus elsewhere in the suite can also open Connections for the item you are already looking at. The workflow begins from the source, not from hunting down the right plugin command.\n\n![](https://smartconnections.app/assets/connections-list-menu-core-crop-desktop-2026-07-27.png)\n\n## Put Connections where it helps\n\nFooter Connections now uses a configurable display component instead of a single graph on/off switch. Choose the supported presentation that fits the note surface and screen size. Scores also follow the final displayed ranking score when another ranking step provides one, so the number beside a result better matches the order you see.\n\n![](https://smartconnections.app/assets/connections-settings-display-controls-display-components-focused-crop-publication-srgb-78a34afa1fca-2026-07-29.png)\n\n\n## Before / After\n\n| Before | With Smart Connections Core v4.7 |\n| --- | --- |\n| Connections could take longer to become ready after startup. | Smart Environment v3 reduces blocking and repeated startup work. |\n| Trying another embedding model felt like committing to a rebuild. | Switch models without deleting the previous model's stored embeddings. |\n| Retargeting often meant navigating to another note first. | Choose a recent note, a current-note block, or drop a file onto the view. |\n| A useful result list could become a dead end. | Continue the reviewed sources through consistent Context and Graph actions. |\n| Footer display was controlled by one graph toggle. | Choose the supported Connections component that fits the surface. |\n\n## Supporting improvements\n\n- More consistent list, result, command, ribbon, pause, and random-connection actions.\n- A shared source action for opening Connections from supported Smart Plugin menus.\n- Better score display after optional ranking.\n- Improved vector compatibility and performance reporting through Smart Environment v3.\n\n## Learn more\n\n- [Smart Connections overview](https://smartconnections.app/smart-connections/?utm_source=smart-connections-release)\n- [Smart Connections documentation](https://smartconnections.app/docs/connections/?utm_source=smart-connections-release)\n- [Smart Connections getting started](https://smartconnections.app/smart-connections/getting-started/?utm_source=smart-connections-release)\n- [Smart Connections FAQ](https://smartconnections.app/smart-connections/faq/?utm_source=smart-connections-release)\n\nUpdated: 2026-12-28\n\n[More details about the latest releases](https://smartconnections.app/smart-connections/releases/4-7/?utm_source=smart-connections-release)\n";
 
 // src/views/release_notes_view.js
 var ReleaseNotesView2 = class extends ReleaseNotesView {
@@ -39099,9 +42968,9 @@ var ReleaseNotesView2 = class extends ReleaseNotesView {
 };
 
 // src/utils/add_icons.js
-var import_obsidian61 = require("obsidian");
+var import_obsidian64 = require("obsidian");
 function add_smart_dice_icon() {
-  (0, import_obsidian61.addIcon)("smart-dice", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  (0, import_obsidian64.addIcon)("smart-dice", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
   <rect x="1" y="1" width="22" height="22" rx="2" fill="none"/>
 
   <g transform="translate(12 10) scale(0.18) translate(-50 -50)">
@@ -39117,38 +42986,6 @@ function add_smart_dice_icon() {
 `);
 }
 
-// src/utils/view_leaf_location.js
-var is_descendant_of = (node, ancestor) => {
-  let current = node;
-  while (current) {
-    if (current === ancestor) {
-      return true;
-    }
-    current = current.parent;
-  }
-  return false;
-};
-var get_leaf_location = ({ workspace, leaf }) => {
-  if (!workspace || !leaf) {
-    return "root";
-  }
-  const { leftSplit, rightSplit } = workspace;
-  if (is_descendant_of(leaf, leftSplit)) {
-    return "left";
-  }
-  if (is_descendant_of(leaf, rightSplit)) {
-    return "right";
-  }
-  return "root";
-};
-var should_relocate_leaf = ({ workspace, leaf, desired_location }) => {
-  if (!leaf || desired_location !== "left" && desired_location !== "right") {
-    return false;
-  }
-  const leaf_location = get_leaf_location({ workspace, leaf });
-  return leaf_location !== desired_location;
-};
-
 // src/views/connections_footer_deco.js
 var import_view = require("@codemirror/view");
 var import_state = require("@codemirror/state");
@@ -39159,43 +42996,29 @@ var connections_footer_plugin = import_view.ViewPlugin.fromClass(
     /* ------------------------------------------------------ lifecycle ---- */
     constructor(view) {
       this.view = view;
-      this.connections_footer_frag = null;
       this.container_el = null;
     }
     destroy() {
-      if (this.container_el?.isConnected) {
-        this.container_el.remove();
-      }
+      if (this.#owns_footer()) this.container_el.remove();
     }
     /* ----------------------------------------------------- view updates -- */
     update(update) {
       for (const tr of update.transactions) {
         for (const ef of tr.effects) {
-          if (ef.is(set_connections_footer_dom_effect)) {
-            if (ef.value === null) {
-              this.#set_footer_visibility(false);
-            } else {
-              this.render_footer(ef.value);
-            }
-          }
+          if (ef.is(set_connections_footer_dom_effect)) this.render_footer(ef.value);
         }
       }
     }
-    render_footer(container = null) {
+    render_footer(container = this.container_el) {
       if (container) {
-        if (this.container_el && this.container_el !== container && this.container_el.isConnected) {
-          this.container_el.remove();
-        }
-        this.connections_footer_frag = container;
+        if (this.container_el !== container && this.#owns_footer()) this.container_el.remove();
         this.container_el = container;
         this.#ensure_dom_inserted();
       }
-      if (!this.container_el) return;
-      this.#set_footer_visibility(Boolean(this.connections_footer_frag));
+      if (this.#owns_footer()) this.container_el.classList.toggle(FOOTER_HIDDEN_CLASS, !container);
     }
-    #set_footer_visibility(visible) {
-      if (!this.container_el) return;
-      this.container_el.classList.toggle(FOOTER_HIDDEN_CLASS, !visible);
+    #owns_footer() {
+      return this.container_el && this.view.dom.contains(this.container_el);
     }
     #ensure_dom_inserted() {
       if (!this.container_el || this.container_el.isConnected) return;
@@ -39209,7 +43032,7 @@ var connections_footer_plugin = import_view.ViewPlugin.fromClass(
 );
 
 // src/views/connections_footer_view.js
-var import_obsidian62 = require("obsidian");
+var import_obsidian65 = require("obsidian");
 var get_active_entity = (env, workspace) => {
   const active_file = workspace.getActiveFile();
   if (!active_file) return null;
@@ -39239,7 +43062,7 @@ var ConnectionsFooterView = class {
   constructor(plugin) {
     this.plugin = plugin;
     this.app = plugin.app;
-    this.register_env_listeners();
+    if (this.env.state !== "init") this.register_env_listeners();
     this.container_map = {};
     this._detach_visibility_guard = null;
   }
@@ -39262,37 +43085,70 @@ var ConnectionsFooterView = class {
       ticking = true;
       schedule_next_frame(() => {
         ticking = false;
+        if (this._detach_visibility_guard !== detach) return;
         if (is_last_line_visible(editor_view)) {
           this.detach_visibility_guard();
           this.render_view();
         }
       });
     };
-    const on_scroll = () => check_and_render();
-    const on_resize = () => check_and_render();
-    scroll_target.addEventListener("scroll", on_scroll, { passive: true });
-    window.addEventListener("resize", on_resize);
-    this._detach_visibility_guard = () => {
+    scroll_target.addEventListener("scroll", check_and_render, { passive: true });
+    window.addEventListener("resize", check_and_render);
+    const detach = () => {
       try {
-        scroll_target.removeEventListener("scroll", on_scroll);
+        scroll_target.removeEventListener("scroll", check_and_render);
       } catch {
       }
       try {
-        window.removeEventListener("resize", on_resize);
+        window.removeEventListener("resize", check_and_render);
       } catch {
       }
       this._detach_visibility_guard = null;
     };
+    this._detach_visibility_guard = detach;
   }
   detach_visibility_guard() {
     if (typeof this._detach_visibility_guard === "function") {
       this._detach_visibility_guard();
     }
   }
+  /** Only mount the load prompt when the footer is enabled and the last line is visible. */
+  async wait_for_env() {
+    const { plugin } = this;
+    const child = new import_obsidian65.MarkdownRenderChild(createDiv());
+    child.plugin = plugin;
+    plugin.SmartEnv.create_env_getter(child);
+    plugin.addChild(child);
+    this.deferred_child = child;
+    child.register(() => {
+      this.detach_visibility_guard();
+      this.deferred_footer?.remove();
+      this.deferred_footer = null;
+      this.deferred_child = null;
+    });
+    const refresh = () => schedule_next_frame(() => {
+      if (this.deferred_child === child && this.env.connections_lists.settings.footer_connections) {
+        this.render_view().catch(console.error);
+      }
+    });
+    child.registerEvent(this.app.workspace.on("file-open", refresh));
+    child.registerEvent(this.app.workspace.on("active-leaf-change", refresh));
+    child.register(this.env.events.on("settings:changed", (event) => {
+      if (event.path_string !== "connections_lists.footer_connections") return;
+      if (this.env.connections_lists.settings.footer_connections) refresh();
+      else this.remove();
+    }));
+    refresh();
+    await plugin.SmartEnv.wait_for({ loaded: true });
+    if (this.deferred_child === child) plugin.removeChild(child);
+  }
   async render_view(params = {}) {
     if (!this.env.connections_lists?.settings?.footer_connections) return this.remove();
     const editor_view = this.plugin.get_editor_view();
     if (!editor_view) return;
+    if (this.deferred_footer && !editor_view.dom.contains(this.deferred_footer)) {
+      this.deferred_footer.remove();
+    }
     if (!is_last_line_visible(editor_view)) {
       try {
         editor_view.dispatch({ effects: [set_connections_footer_dom_effect.of(null)] });
@@ -39303,6 +43159,18 @@ var ConnectionsFooterView = class {
       return;
     }
     this.detach_visibility_guard();
+    if (this.deferred_child) {
+      if (!this.deferred_footer) {
+        const child = this.deferred_child;
+        const container = await render29.call(this.env.smart_view, this);
+        if (this.deferred_child !== child || this.deferred_footer || editor_view !== this.plugin.get_editor_view() || !this.env.connections_lists.settings.footer_connections) return;
+        this.deferred_footer = container;
+        container.querySelector(".connections-list-container").appendChild(child.containerEl);
+        wait_for_env_to_load(child).catch(console.error);
+      }
+      editor_view.dispatch({ effects: [set_connections_footer_dom_effect.of(this.deferred_footer)] });
+      return;
+    }
     const entity = get_active_entity(this.env, this.app.workspace);
     if (!entity) {
       editor_view.dispatch({ effects: [set_connections_footer_dom_effect.of(null)] });
@@ -39328,7 +43196,7 @@ var ConnectionsFooterView = class {
     }
     this.container_map[entity.key] = footer_container;
     editor_view.dispatch({ effects: [set_connections_footer_dom_effect.of(footer_container)] });
-    if (import_obsidian62.Platform.isMobile) {
+    if (import_obsidian65.Platform.isMobile) {
       const container = this.container_map[entity.key];
       const status_bar_container = container.querySelector(".status-bar-mobile") ?? container.createDiv({ cls: "status-bar-mobile" });
       status_bar_container.empty();
@@ -39337,6 +43205,7 @@ var ConnectionsFooterView = class {
     }
   }
   remove() {
+    this.deferred_footer?.remove();
     const editor_view = this.plugin.get_editor_view();
     this.detach_visibility_guard();
     if (editor_view) {
@@ -39348,14 +43217,27 @@ var ConnectionsFooterView = class {
     }
   }
   register_env_listeners() {
+    if (this.env_listeners?.length) return;
     let handle_current_source_debounce;
-    this.register_env_listener("sources:opened", () => {
+    const cancel_source_refresh = () => {
       if (handle_current_source_debounce) window.clearTimeout(handle_current_source_debounce);
+    };
+    this.register_env_listener("sources:opened", () => {
+      cancel_source_refresh();
       handle_current_source_debounce = window.setTimeout(() => {
         this.render_view();
       }, 250);
     });
+    this.env_listeners.push(cancel_source_refresh);
     this.register_env_listener("settings:changed", (event) => {
+      if (event.path_string === "connections_lists.connections_view_location") return;
+      if (event.path_string === "connections_lists.components.connections_graph_v1.render_links") return;
+      if (event.path_string === "connections_lists.footer_connections" && import_obsidian65.Platform.isMobile) {
+        schedule_next_frame(() => {
+          if (this.env_listeners?.length) this.render_view({ force: true });
+        });
+        return;
+      }
       if (event.path?.includes("connections_lists")) {
         this.render_view({ force: true });
       }
@@ -39379,11 +43261,23 @@ var ConnectionsFooterView = class {
 };
 
 // src/views/connections_codeblock.js
+var import_obsidian66 = require("obsidian");
 async function register_smart_connections_codeblock(plugin) {
   plugin.registerMarkdownCodeBlockProcessor(
     "smart-connections",
-    async (cb_content, container, mpp_ctx) => {
+    async function process_codeblock(cb_content, container, mpp_ctx) {
       container.empty();
+      if (plugin.env.state !== "loaded") {
+        const child = Object.assign(new import_obsidian66.MarkdownRenderChild(container.createDiv()), { plugin });
+        plugin.SmartEnv.create_env_getter(child);
+        mpp_ctx.addChild(child);
+        wait_for_env_to_load(child).then((ready) => {
+          if (ready && child.containerEl.parentElement === container) {
+            return process_codeblock(cb_content, container, mpp_ctx);
+          }
+        }).catch(console.error);
+        return;
+      }
       container.createEl("span", { text: "Loading\u2026" });
       const cb_config = JSON.parse(cb_content.trim() || "{}");
       const env = plugin.env;
@@ -39395,33 +43289,43 @@ async function register_smart_connections_codeblock(plugin) {
         return;
       }
       const render_codeblock = async () => {
-        const connections_list = entity.connections;
-        if (!connections_list?.env) {
+        if (!env.connections_lists?.new_connections_list) {
           container.empty();
           container.createEl("p", { text: "Loading connections environment..." });
           const retry_button = container.createEl("button", { text: "Retry" });
           retry_button.addEventListener("click", () => {
-            render_codeblock();
+            container._render_connections_codeblock?.();
           });
           return;
         }
-        const connections_container = await plugin.env.smart_components.render_component(
-          "connections_codeblock",
-          connections_list,
-          {
-            ...cb_config
-            // FUTURE: handling codeblock config options
-          }
-        );
-        container.empty();
-        container.appendChild(connections_container);
+        try {
+          const connections_list = env.connections_lists.new_connections_list(entity);
+          const connections_container = await plugin.env.smart_components.render_component(
+            "connections_codeblock",
+            connections_list,
+            {
+              connections_settings: cb_config
+            }
+          );
+          container.empty();
+          container.appendChild(connections_container);
+        } catch (err) {
+          console.error(err);
+          container.empty();
+          container.createEl("p", {
+            text: `Unable to load connections: ${err?.message || "Unknown error"}`
+          });
+        }
       };
+      container._render_connections_codeblock = render_codeblock;
       if (!container._has_listeners) {
         container._has_listeners = true;
         const disposers = [];
         disposers.push(env.events.on("settings:changed", (event) => {
+          if (event.path_string === "connections_lists.connections_view_location") return;
+          if (event.path_string === "connections_lists.components.connections_graph_v1.render_links") return;
           if (event.path?.includes("connections_lists")) {
-            render_codeblock();
+            container._render_connections_codeblock?.();
           }
         }));
         smart_view.attach_disposer(container, disposers);
@@ -39431,10 +43335,58 @@ async function register_smart_connections_codeblock(plugin) {
   );
 }
 
+// migrations/migrate_hidden_connections.js
+var BLOCK_KEY_MARKER = "#";
+var COLLECTION_SEPARATOR = ":";
+var SOURCE_COLLECTION = "smart_sources";
+var BLOCK_COLLECTION = "smart_blocks";
+function is_plain_object10(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+function select_hidden_entries(hidden_connections) {
+  if (!is_plain_object10(hidden_connections)) return [];
+  return Object.entries(hidden_connections).filter(([, timestamp]) => timestamp !== void 0 && timestamp !== null);
+}
+function get_collection_prefix(key) {
+  return key.includes(BLOCK_KEY_MARKER) ? BLOCK_COLLECTION : SOURCE_COLLECTION;
+}
+function ensure_prefixed_key(key) {
+  if (typeof key !== "string") return key;
+  if (key.startsWith(SOURCE_COLLECTION + COLLECTION_SEPARATOR) || key.startsWith(BLOCK_COLLECTION + COLLECTION_SEPARATOR)) return key;
+  return `${get_collection_prefix(key)}${COLLECTION_SEPARATOR}${key}`;
+}
+function migrate_hidden_connections(source) {
+  const hidden_entries = select_hidden_entries(source?.data?.hidden_connections);
+  if (!hidden_entries.length) return false;
+  if (!is_plain_object10(source.data.connections)) {
+    source.data.connections = {};
+  }
+  hidden_entries.forEach(([key, timestamp]) => {
+    const prefixed_key = ensure_prefixed_key(key);
+    if (typeof prefixed_key !== "string") return;
+    const connection_state = source.data.connections[prefixed_key] || {};
+    if (connection_state.hidden === void 0 || connection_state.hidden === null) {
+      connection_state.hidden = timestamp;
+    }
+    source.data.connections[prefixed_key] = connection_state;
+  });
+  delete source.data.hidden_connections;
+  return true;
+}
+function migrate_hidden_connections_collection(smart_sources) {
+  let migrated_count = 0;
+  Object.values(smart_sources?.items || {}).forEach((source) => {
+    if (!migrate_hidden_connections(source)) return;
+    source.queue_save?.();
+    migrated_count += 1;
+  });
+  return migrated_count;
+}
+
 // src/main.js
 var {
-  requestUrl: requestUrl6
-} = import_obsidian63.default;
+  requestUrl: requestUrl7
+} = import_obsidian67.default;
 var SmartConnectionsPlugin = class extends SmartPlugin {
   SmartEnv = SmartEnv2;
   ReleaseNotesView = ReleaseNotesView2;
@@ -39455,94 +43407,57 @@ var SmartConnectionsPlugin = class extends SmartPlugin {
     };
   }
   get obsidian() {
-    return import_obsidian63.default;
+    return import_obsidian67.default;
   }
   get api() {
     return this._api;
   }
   onload() {
-    this.app.workspace.onLayoutReady(this.initialize.bind(this));
     this.SmartEnv.create(this, this.smart_env_config);
+    if (!this.is_registered) return;
     this.addSettingTab(new this.ConnectionsSettingsTab(this.app, this));
     add_smart_dice_icon();
+    this.SmartEnv.create_env_getter(ConnectionsItemView);
     this.register_item_views({ skip_command_registration: true });
+    register_smart_connections_codeblock(this);
+    this.initialize_on_layout_ready();
   }
   onunload() {
     this.connections_footer_view?.unload();
-    this.notices?.unload();
-    this.env?.unload_main?.(this);
+    this._notices?.unload();
   }
   async initialize() {
-    this.register_ribbon_actions();
-    this.smart_connections_view = null;
-    this.is_new_user().then(async (is_new) => {
-      if (!is_new) return;
+    this.is_new_user().then((is_new) => {
+      if (!is_new || !this.is_registered) return;
       window.setTimeout(() => {
+        if (!this.is_registered) return;
+        if (!ConnectionsItemView.get_leaf(this.app.workspace)) this.open_connections_view();
         StoryModal.open(this, {
           title: "Getting Started With Smart Connections",
           url: "https://smartconnections.app/story/smart-connections-getting-started/?utm_source=sc-op-new-user"
         });
       }, 1e3);
-      await this.SmartEnv.wait_for({ loaded: true });
-      window.setTimeout(() => {
-        this.apply_connections_view_location();
-        this.open_connections_view();
-      }, 1e3);
-      this.add_to_gitignore("\n\n# Ignore Smart Environment folder\n.smart-env");
-    });
-    await this.SmartEnv.wait_for({ loaded: true });
-    this.register_command_actions();
-    this.wrap_connections_view_open();
-    this.apply_connections_view_location();
-    this.register_connections_view_location_listener();
-    register_smart_connections_codeblock(this);
-    if (!this.connections_footer_view) {
-      this.registerEditorExtension(connections_footer_plugin);
-      this.connections_footer_view = new ConnectionsFooterView(this);
+      return this.add_to_gitignore("\n\n# Ignore Smart Environment folder\n.smart-env");
+    }).catch(console.error);
+    if (this.env.state === "init" && this.env.init && (this.env.defer_loading || import_obsidian67.default.Platform.isMobile)) {
+      await this.env.init().catch(() => this.SmartEnv.wait_for({ loaded: true }));
+      if (!this.is_registered) return;
     }
+    if (this.env.state === "init" && this.env.connections_lists) {
+      this.register_connections_footer();
+      await this.connections_footer_view.wait_for_env();
+      if (!this.is_registered) return;
+    } else {
+      await this.SmartEnv.wait_for({ loaded: true });
+    }
+    if (this._loaded === false) return;
+    migrate_hidden_connections_collection(this.env.smart_sources);
+    this.register_connections_footer();
     this.toggled_footer_connections();
     await this.check_for_updates();
   }
   get settings() {
     return this.env?.settings || {};
-  }
-  /**
-   * Sync connections view location with settings.
-   * @returns {void}
-   */
-  apply_connections_view_location() {
-    const connections_view_location = this.env?.connections_lists?.settings?.connections_view_location ?? "right";
-    ConnectionsItemView.default_open_location = connections_view_location === "left" ? "left" : "right";
-    this.ensure_connections_view_leaf_location();
-  }
-  wrap_connections_view_open() {
-    if (this._open_connections_view_base || typeof this.open_connections_view !== "function") {
-      return;
-    }
-    this._open_connections_view_base = this.open_connections_view.bind(this);
-    this.open_connections_view = (...args) => {
-      this.ensure_connections_view_leaf_location();
-      return this._open_connections_view_base(...args);
-    };
-  }
-  ensure_connections_view_leaf_location() {
-    const workspace = this.app?.workspace;
-    if (!workspace) {
-      return;
-    }
-    const desired_location = ConnectionsItemView.default_open_location;
-    const connections_leaf = ConnectionsItemView.get_leaf(workspace);
-    if (!should_relocate_leaf({ workspace, leaf: connections_leaf, desired_location })) {
-      return;
-    }
-    connections_leaf.detach();
-  }
-  register_connections_view_location_listener() {
-    if (this.connections_view_location_listener || !this.env?.events) return;
-    this.connections_view_location_listener = this.env.events.on("settings:changed", (event) => {
-      if (!event?.path?.includes?.("connections_view_location")) return;
-      this.apply_connections_view_location();
-    });
   }
   async check_for_updates() {
     if (await this.is_new_plugin_version(this.manifest.version)) {
@@ -39557,7 +43472,7 @@ var SmartConnectionsPlugin = class extends SmartPlugin {
   }
   async check_for_update() {
     try {
-      const { json: response } = await requestUrl6({
+      const { json: response } = await requestUrl7({
         url: "https://api.github.com/repos/brianpetro/obsidian-smart-connections/releases/latest",
         method: "GET",
         headers: {
@@ -39596,6 +43511,11 @@ var SmartConnectionsPlugin = class extends SmartPlugin {
       return null;
     }
     return markdown_view.editor?.cm || null;
+  }
+  register_connections_footer() {
+    if (this.connections_footer_view) return this.connections_footer_view.register_env_listeners();
+    this.registerEditorExtension(connections_footer_plugin);
+    this.connections_footer_view = new ConnectionsFooterView(this);
   }
   toggled_footer_connections() {
     const view = this.get_editor_view();
